@@ -15,6 +15,11 @@ export type Settings = {
   matchArt: boolean
   /** Per-track timing offset in ms (positive = lyrics later). Keyed by "title\x1fartist". */
   offsets: Record<string, number>
+  /**
+   * "Phone sync": extra offset in ms (positive = lyrics later) for Spotify on another device
+   * only, for that device's constant output latency. Applies to every song.
+   */
+  remoteSyncMs: number
   forceDemo: boolean
   /** Audio-reactive background id, or null for none. */
   visualizer: string | null
@@ -31,9 +36,27 @@ const MAIN_KEY = 'lyricroom.settings.v1'
 const SCREEN2_KEY = 'lyricroom.settings.screen2.v1'
 
 /** Same in every window. They always live under MAIN_KEY, and windows pick up each other's changes. */
-const SHARED = ['spotifyClientId', 'forceDemo', 'offsets'] as const
+const SHARED = ['spotifyClientId', 'forceDemo', 'offsets', 'remoteSyncMs'] as const
 type Shared = Pick<Settings, (typeof SHARED)[number]>
-const sharedOf = (s: Settings): Shared => ({ spotifyClientId: s.spotifyClientId, forceDemo: s.forceDemo, offsets: s.offsets })
+const sharedOf = (s: Settings): Shared => ({
+  spotifyClientId: s.spotifyClientId,
+  forceDemo: s.forceDemo,
+  offsets: s.offsets,
+  remoteSyncMs: s.remoteSyncMs,
+})
+
+export const REMOTE_SYNC_LIMIT_MS = 2000
+export const REMOTE_SYNC_STEP_MS = 50
+/** Rounds to the 50 ms step and keeps within ±2 s. */
+export const clampRemoteSync = (ms: unknown): number => {
+  const n = typeof ms === 'number' && Number.isFinite(ms) ? ms : 0
+  const stepped = Math.round(n / REMOTE_SYNC_STEP_MS) * REMOTE_SYNC_STEP_MS
+  return Math.max(-REMOTE_SYNC_LIMIT_MS, Math.min(REMOTE_SYNC_LIMIT_MS, stepped)) || 0
+}
+
+/** Latest phone sync value, read every frame by the player clock without re-rendering it. */
+let currentRemoteSyncMs = 0
+export const getRemoteSyncMs = () => currentRemoteSyncMs
 const sameShared = (a: Shared, b: Shared) => JSON.stringify(a) === JSON.stringify(b)
 
 export const defaults: Settings = {
@@ -43,6 +66,7 @@ export const defaults: Settings = {
   colors: null,
   matchArt: true,
   offsets: {},
+  remoteSyncMs: 0,
   forceDemo: false,
   visualizer: null,
   glow: 'song',
@@ -57,7 +81,14 @@ function parse(raw: string | null): Settings {
     // Older versions stored glow as a boolean.
     const glow = (parsed.glow as unknown) === true ? 'song' : (parsed.glow as unknown) === false ? 'off' : parsed.glow
     const spotifyClientId = typeof parsed.spotifyClientId === 'string' ? parsed.spotifyClientId.slice(0, 64) : ''
-    return { ...defaults, ...parsed, glow: glow ?? defaults.glow, offsets: { ...(parsed.offsets ?? {}) }, spotifyClientId }
+    return {
+      ...defaults,
+      ...parsed,
+      glow: glow ?? defaults.glow,
+      offsets: { ...(parsed.offsets ?? {}) },
+      spotifyClientId,
+      remoteSyncMs: clampRemoteSync(parsed.remoteSyncMs),
+    }
   } catch {
     return defaults
   }
@@ -80,6 +111,7 @@ const trimOffsets = (offsets: Settings['offsets']) => {
 export function useSettings() {
   const [settings, setSettings] = useState<Settings>(load)
   useEffect(() => {
+    currentRemoteSyncMs = clampRemoteSync(settings.remoteSyncMs)
     const trimmed = { ...settings, offsets: trimOffsets(settings.offsets) }
     if (!isSecondScreen) {
       localStorage.setItem(MAIN_KEY, JSON.stringify(trimmed))

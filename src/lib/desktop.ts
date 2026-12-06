@@ -7,6 +7,22 @@ async function win() {
   return getCurrentWindow()
 }
 
+/** Running on macOS (WKWebView reports "Macintosh" in its user agent). */
+export const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)
+
+/** Keys that toggle overlay mode: Cmd+Shift+L on macOS, Ctrl+Shift+L elsewhere (see src-tauri/src/lib.rs). */
+export const overlayShortcut = isMac ? 'Cmd+Shift+L' : 'Ctrl+Shift+L'
+
+/**
+ * Whether system-audio capture exists on this platform. Only Windows (WASAPI loopback) has it; on
+ * macOS the visuals always use the built-in beat. Use with `audioCaptureNote` to label any audio toggle.
+ */
+export const audioCaptureAvailable = !isMac
+export const audioCaptureNote = audioCaptureAvailable ? null : 'Not available on Mac'
+
+/** Where the Spotify sign-in is stored, for UI copy. */
+export const credentialStoreName = isMac ? 'the macOS Keychain' : 'Windows Credential Manager'
+
 export const desktop = {
   minimize: async () => isTauri && (await win()).minimize(),
   toggleMaximize: async () => isTauri && (await win()).toggleMaximize(),
@@ -18,13 +34,14 @@ export const desktop = {
     await invoke('set_overlay', { on })
   },
   setAudioCapture: async (enabled: boolean) => {
-    if (!isTauri) return
+    // No capture on macOS: nothing to switch on, the UI falls back to the built-in beat.
+    if (!isTauri || !audioCaptureAvailable) return
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('set_audio_capture', { enabled })
   },
 }
 
-/** Tracks overlay mode, which can also be toggled from the tray or Ctrl+Shift+L. */
+/** Tracks overlay mode, which can also be toggled from the tray or Ctrl/Cmd+Shift+L. */
 export function useOverlay(enabled = true): boolean {
   const [on, setOn] = useState(false)
   useEffect(() => {

@@ -45,12 +45,16 @@ pub struct RemotePlaying {
     /// Largest cover image on Spotify's CDN (the UI gets the bytes via `remote-art`).
     pub art_url: Option<String>,
     pub duration_ms: i64,
-    /// Position at `updated_at_ms`. The UI extrapolates while `playing`.
+    /// Filtered estimate of the position at `updated_at_ms` (see `SyncEstimator`). The UI
+    /// extrapolates while `playing`.
     pub position_ms: i64,
-    /// Unix ms, estimated as the midpoint of the request (adjusts for latency).
+    /// Unix ms (same wall clock as the webview's `Date.now()`) when the event was built.
     pub updated_at_ms: i64,
     pub playing: bool,
     pub device: Option<String>,
+    /// Bumped whenever the estimate was reset (track change, play/pause, seek). The UI jumps
+    /// straight to the new position on a new epoch and eases small corrections otherwise.
+    pub sync_epoch: u64,
 }
 
 #[derive(Serialize, Clone, Default, PartialEq, Debug)]
@@ -125,7 +129,8 @@ fn set_now(app: &AppHandle, generation: u64, next: Option<RemotePlaying>) {
     }
 }
 
-/// Like media.rs, but with a looser position threshold: Web API progress jitters by a few hundred ms.
+/// Positions are already filtered (`SyncEstimator`), so every correction above a few ms is
+/// passed on; smaller ones aren't worth an event (and a re-render).
 fn meaningfully_changed(prev: &Option<RemotePlaying>, next: &Option<RemotePlaying>) -> bool {
     match (prev, next) {
         (None, None) => false,
@@ -137,6 +142,7 @@ fn meaningfully_changed(prev: &Option<RemotePlaying>, next: &Option<RemotePlayin
                 || a.duration_ms != b.duration_ms
                 || a.device != b.device
                 || a.art_url != b.art_url
+                || a.sync_epoch != b.sync_epoch
             {
                 return true;
             }
@@ -145,10 +151,159 @@ fn meaningfully_changed(prev: &Option<RemotePlaying>, next: &Option<RemotePlayin
             } else {
                 a.position_ms
             };
-            (b.position_ms - expected).abs() > 750
+            (b.position_ms - expected).abs() > EMIT_THRESHOLD_MS
         }
         _ => true,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Playback clock estimation
+//
+// The Web API only gives `progress_ms` at some moment during a request whose round trip
+// varies from ~100 ms to seconds. Each poll is a noisy measurement of one quantity: the
+// offset between the remote position and this PC's monotonic clock (position = offset + t
+// while playing). A scalar Kalman filter tracks it: fast requests (small timing
+// uncertainty) are trusted more than slow ones, implausible samples are rejected, and
+// seeks, track changes and play/pause reset it. Spotify's `timestamp` field is deliberately
+// not used: it marks the last state change, not when `progress_ms` was sampled.
+
+/// Spotify's own jitter in reported progress (device report timing, rounding), ms.
+const PROGRESS_JITTER_MS: f64 = 100.0;
+/// How fast confidence in the offset decays, ms² per second (clock drift, Spotify hiccups).
+const PROCESS_NOISE_MS2_PER_S: f64 = 400.0;
+/// Errors beyond these (after allowing for request timing) are seeks, not drift: snap.
+/// Backwards is stricter: a jump back is almost always the user scrubbing.
+const SNAP_AHEAD_MS: f64 = 1500.0;
+const SNAP_BEHIND_MS: f64 = 600.0;
+/// Requests slower than this say too little about timing to correct drift with.
+const MAX_USEFUL_RTT_MS: f64 = 2500.0;
+/// Paused progress is exact; a bigger change while paused means a scrub.
+const PAUSED_MOVE_MS: f64 = 50.0;
+/// Estimate changes smaller than this aren't emitted.
+const EMIT_THRESHOLD_MS: i64 = 15;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Outcome {
+    /// Estimate reset to this sample.
+    Snap,
+    /// Sample folded into the estimate.
+    Corrected,
+    /// Sample ignored as an outlier.
+    Rejected,
+    /// Paused and unchanged.
+    Paused,
+}
+
+struct Sample<'a> {
+    /// Identifies the track; any change snaps.
+    key: &'a str,
+    playing: bool,
+    position_ms: f64,
+    /// When the position was most likely sampled: request midpoint, monotonic ms.
+    at_ms: f64,
+    rtt_ms: f64,
+}
+
+#[derive(Default)]
+struct SyncEstimator {
+    initialized: bool,
+    key: String,
+    playing: bool,
+    /// Position = offset + t while playing, or just offset while paused.
+    offset: f64,
+    /// Variance of `offset`, ms².
+    var: f64,
+    last_at: f64,
+    /// Consecutive outliers on the same side (+1 / -1).
+    outliers: u32,
+    outlier_sign: f64,
+    epoch: u64,
+}
+
+/// Measurement variance: Spotify's jitter plus the timing uncertainty of the request.
+/// The sample time is anywhere in the round trip; uniform over ±rtt/2 has variance rtt²/12.
+fn measurement_var(rtt_ms: f64) -> f64 {
+    PROGRESS_JITTER_MS * PROGRESS_JITTER_MS + rtt_ms * rtt_ms / 12.0
+}
+
+impl SyncEstimator {
+    fn position_at(&self, t_ms: f64) -> f64 {
+        if self.playing {
+            self.offset + t_ms
+        } else {
+            self.offset
+        }
+    }
+
+    fn reset(&mut self) {
+        let epoch = self.epoch;
+        *self = SyncEstimator { epoch, ..SyncEstimator::default() };
+    }
+
+    fn snap(&mut self, s: &Sample) -> Outcome {
+        self.initialized = true;
+        self.key = s.key.to_string();
+        self.playing = s.playing;
+        self.offset = if s.playing { s.position_ms - s.at_ms } else { s.position_ms };
+        // One unconfirmed sample: keep the gate wide so the next ones can pull it in quickly.
+        self.var = 2.0 * measurement_var(s.rtt_ms);
+        self.last_at = s.at_ms;
+        self.outliers = 0;
+        self.epoch += 1;
+        Outcome::Snap
+    }
+
+    fn observe(&mut self, s: &Sample) -> Outcome {
+        if !self.initialized || s.key != self.key || s.playing != self.playing {
+            return self.snap(s);
+        }
+        if !s.playing {
+            self.last_at = s.at_ms;
+            return if (s.position_ms - self.offset).abs() > PAUSED_MOVE_MS { self.snap(s) } else { Outcome::Paused };
+        }
+
+        let err = s.position_ms - self.position_at(s.at_ms);
+        // Even a slow request bounds the sample time to within rtt/2, so a jump beyond that is real.
+        let slack = (s.rtt_ms / 2.0).min(1000.0);
+        if err > SNAP_AHEAD_MS + slack || err < -(SNAP_BEHIND_MS + slack) {
+            return self.snap(s);
+        }
+
+        // Time update: confidence decays between samples.
+        let dt_s = ((s.at_ms - self.last_at) / 1000.0).max(0.0);
+        let mut prior = self.var + PROCESS_NOISE_MS2_PER_S * dt_s;
+        self.last_at = s.at_ms;
+        if s.rtt_ms > MAX_USEFUL_RTT_MS {
+            self.var = prior;
+            return Outcome::Rejected;
+        }
+        let r = measurement_var(s.rtt_ms);
+
+        // Gate at 3 sigma. One stray sample is dropped; two in a row on the same side mean
+        // the remote really moved (e.g. the phone rebuffered), so accept and trust it.
+        let sign = err.signum();
+        if err * err > 9.0 * (prior + r) {
+            if self.outliers == 0 || sign != self.outlier_sign {
+                self.outliers = 1;
+                self.outlier_sign = sign;
+                self.var = prior;
+                return Outcome::Rejected;
+            }
+            prior = prior.max(err * err);
+        }
+        self.outliers = 0;
+
+        let gain = prior / (prior + r);
+        self.offset += gain * err;
+        self.var = (1.0 - gain) * prior;
+        Outcome::Corrected
+    }
+}
+
+/// Monotonic ms since `origin`.
+fn mono_ms(origin: Instant, t: Instant) -> f64 {
+    t.saturating_duration_since(origin).as_secs_f64() * 1000.0
 }
 
 // ---------------------------------------------------------------------------
@@ -283,10 +438,16 @@ fn now_ms() -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// Credential Manager
+// Credential Manager (Windows) / Keychain (macOS)
+
+const STORE_UNAVAILABLE: &str = if cfg!(target_os = "macos") {
+    "The macOS Keychain is unavailable."
+} else {
+    "Windows Credential Manager is unavailable."
+};
 
 fn keyring_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|_| "Windows Credential Manager is unavailable.".to_string())
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|_| STORE_UNAVAILABLE.to_string())
 }
 
 fn keyring_load() -> Option<Stored> {
@@ -299,13 +460,13 @@ fn keyring_save(s: &Stored) -> Result<(), String> {
     let json = serde_json::to_string(s).map_err(|_| "Couldn't save the sign-in.".to_string())?;
     keyring_entry()?
         .set_password(&json)
-        .map_err(|_| "Couldn't save the sign-in to Windows Credential Manager.".to_string())
+        .map_err(|_| "Couldn't save the sign-in to the system credential store.".to_string())
 }
 
 fn keyring_delete() -> Result<(), String> {
     match keyring_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("Couldn't remove the sign-in from Windows Credential Manager.".into()),
+        Err(_) => Err("Couldn't remove the sign-in from the system credential store.".into()),
     }
 }
 
@@ -442,7 +603,18 @@ async fn token_request(form: &[(&str, &str)]) -> Result<Tokens, ApiError> {
 
 /// GET a Web API path. `Ok(None)` = 204 No Content.
 async fn api_get(path: &str, token: &str) -> Result<Option<Vec<u8>>, ApiError> {
+    api_get_timed(path, token).await.map(|(body, _)| body)
+}
+
+/// Like `api_get`, plus when the response headers arrived. The server builds the reply just
+/// before sending headers, so that (not the end of the body download) closes the round trip.
+async fn api_get_timed(path: &str, token: &str) -> Result<(Option<Vec<u8>>, Instant), ApiError> {
     let resp = client().get(format!("{API}{path}")).bearer_auth(token).send().await.map_err(net_err)?;
+    let headers_at = Instant::now();
+    api_body(resp).await.map(|b| (b, headers_at))
+}
+
+async fn api_body(resp: reqwest::Response) -> Result<Option<Vec<u8>>, ApiError> {
     match resp.status().as_u16() {
         200 => Ok(Some(body_limited(resp, MAX_JSON).await?)),
         204 => Ok(None),
@@ -564,6 +736,7 @@ fn to_remote(cp: CurrentlyPlaying, updated_at_ms: i64, device: Option<String>) -
         updated_at_ms,
         playing: cp.is_playing.unwrap_or(false),
         device,
+        sync_epoch: 0,
     })
 }
 
@@ -869,9 +1042,54 @@ struct Poller {
     unauthorized: u32,
     device_checked: Option<Instant>,
     art_for: Option<String>,
+    /// Origin of the estimator's monotonic time base.
+    origin: Instant,
+    sync: SyncEstimator,
+    /// Quick follow-up polls left after a snap, so the estimate converges fast.
+    quick_polls: u8,
+    /// Last time quick polls were granted (at most one burst every few seconds).
+    quick_granted: Option<Instant>,
 }
 
+/// After a snap, poll again this soon (a couple of times) to refine the estimate.
+const QUICK_POLL: Duration = Duration::from_millis(300);
+const QUICK_POLLS: u8 = 2;
+const QUICK_BURST_EVERY: Duration = Duration::from_secs(5);
+
 impl Poller {
+    fn new() -> Self {
+        Poller {
+            generation: 0,
+            backoff: Duration::from_secs(2),
+            unauthorized: 0,
+            device_checked: None,
+            art_for: None,
+            origin: Instant::now(),
+            sync: SyncEstimator::default(),
+            quick_polls: 0,
+            quick_granted: None,
+        }
+    }
+
+    /// Delay before the next poll while the remote device is playing.
+    fn playing_delay(&mut self, snapped: bool, remaining_ms: Option<i64>) -> Duration {
+        if snapped && self.quick_granted.is_none_or(|t| t.elapsed() >= QUICK_BURST_EVERY) {
+            self.quick_granted = Some(Instant::now());
+            self.quick_polls = QUICK_POLLS;
+        }
+        let mut d = Duration::from_millis(1000);
+        if self.quick_polls > 0 {
+            self.quick_polls -= 1;
+            d = QUICK_POLL;
+        }
+        // Catch the next track promptly instead of up to a second late.
+        // rem > 0 only: progress stuck at the very end must not turn into 4 polls a second.
+        if let Some(rem) = remaining_ms.filter(|r| *r > 0) {
+            d = d.min(Duration::from_millis((rem as u64 + 150).max(250)));
+        }
+        d
+    }
+
     fn fail(&mut self) -> Duration {
         let d = self.backoff;
         self.backoff = (self.backoff * 2).min(Duration::from_secs(60));
@@ -915,6 +1133,7 @@ async fn tick(app: &AppHandle, p: &mut Poller) -> Option<Duration> {
         p.generation = generation;
         p.art_for = None;
         p.device_checked = None;
+        p.sync.reset();
     }
 
     // Fill in who's signed in (after a restart the session comes from Credential Manager without a name).
@@ -940,12 +1159,12 @@ async fn tick(app: &AppHandle, p: &mut Poller) -> Option<Duration> {
         }
     }
 
-    let t0 = now_ms();
-    let res = api_get("/me/player/currently-playing", &token).await;
-    let t1 = now_ms();
+    // Timed with the monotonic clock: wall-clock adjustments mid-request can't skew it.
+    let sent = Instant::now();
+    let res = api_get_timed("/me/player/currently-playing", &token).await;
     let local = local_spotify_playing(app);
 
-    let body = match res {
+    let (body, headers_at) = match res {
         Ok(b) => {
             p.backoff = Duration::from_secs(2);
             p.unauthorized = 0;
@@ -975,8 +1194,31 @@ async fn tick(app: &AppHandle, p: &mut Poller) -> Option<Duration> {
 
     let cp = body.and_then(|b| serde_json::from_slice::<CurrentlyPlaying>(&b).ok());
     let previous = app.state::<SpotifyState>().inner.lock().unwrap().now.clone();
-    // Progress was sampled somewhere during the request; the midpoint is the best estimate.
-    let mut next = cp.and_then(|cp| to_remote(cp, t0 + (t1 - t0) / 2, previous.as_ref().and_then(|n| n.device.clone())));
+    // `updated_at_ms` and `position_ms` are filled in from the estimator just before emitting.
+    let mut next = cp.and_then(|cp| to_remote(cp, 0, previous.as_ref().and_then(|n| n.device.clone())));
+
+    // Progress was sampled somewhere during the request; the midpoint is the best estimate,
+    // and the round trip says how uncertain that is.
+    let rtt = headers_at.saturating_duration_since(sent);
+    let outcome = match next.as_ref() {
+        Some(n) => {
+            let key = format!("{}\u{1f}{}", n.track_id, n.duration_ms);
+            Some(p.sync.observe(&Sample {
+                key: &key,
+                playing: n.playing,
+                position_ms: n.position_ms as f64,
+                at_ms: mono_ms(p.origin, sent + rtt / 2),
+                rtt_ms: rtt.as_secs_f64() * 1000.0,
+            }))
+        }
+        None => {
+            p.sync.reset();
+            None
+        }
+    };
+    if outcome == Some(Outcome::Rejected) {
+        log::debug!("spotify: ignored a progress sample (rtt {} ms)", rtt.as_millis());
+    }
 
     // Device name: on track change, and every 20 s otherwise.
     let track_changed = next.as_ref().map(|n| &n.track_id) != previous.as_ref().map(|n| &n.track_id);
@@ -1022,6 +1264,17 @@ async fn tick(app: &AppHandle, p: &mut Poller) -> Option<Duration> {
     });
     let playing = next.as_ref().is_some_and(|n| n.playing);
     let idle = next.is_none();
+    // Stamp with the estimate for right now, after any slow device lookup above.
+    let mut remaining_ms = None;
+    if let Some(n) = next.as_mut() {
+        let pos = p.sync.position_at(mono_ms(p.origin, Instant::now())).round() as i64;
+        n.updated_at_ms = now_ms();
+        n.position_ms = if n.duration_ms > 0 { pos.clamp(0, n.duration_ms) } else { pos.max(0) };
+        n.sync_epoch = p.sync.epoch;
+        if n.duration_ms > 0 {
+            remaining_ms = Some(n.duration_ms - n.position_ms);
+        }
+    }
     set_now(app, generation, next);
 
     if let Some((key, url)) = art_job {
@@ -1050,7 +1303,7 @@ async fn tick(app: &AppHandle, p: &mut Poller) -> Option<Duration> {
         // The laptop's own Spotify wins anyway; just keep the remote state roughly fresh.
         Duration::from_secs(5)
     } else if playing {
-        Duration::from_millis(1000)
+        p.playing_delay(outcome == Some(Outcome::Snap), remaining_ms)
     } else if idle {
         Duration::from_secs(5)
     } else {
@@ -1068,7 +1321,7 @@ pub fn spawn(app: AppHandle) {
         }
         emit_status(&app);
 
-        let mut p = Poller { generation: 0, backoff: Duration::from_secs(2), unauthorized: 0, device_checked: None, art_for: None };
+        let mut p = Poller::new();
         loop {
             let wait = tick(&app, &mut p).await;
             let st = app.state::<SpotifyState>();
@@ -1133,5 +1386,146 @@ mod tests {
         assert_eq!(r.position_ms, 5000);
         let ad: CurrentlyPlaying = serde_json::from_str(r#"{"is_playing":true,"currently_playing_type":"ad","item":null}"#).unwrap();
         assert!(to_remote(ad, 0, None).is_none());
+    }
+
+    fn sample(key: &str, playing: bool, position_ms: f64, at_ms: f64, rtt_ms: f64) -> Sample<'_> {
+        Sample { key, playing, position_ms, at_ms, rtt_ms }
+    }
+
+    /// Deterministic pseudo-random noise in [-1, 1].
+    fn noise(i: u64) -> f64 {
+        let x = i.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 33;
+        (x % 2001) as f64 / 1000.0 - 1.0
+    }
+
+    #[test]
+    fn first_sample_track_change_and_play_pause_snap() {
+        let mut e = SyncEstimator::default();
+        assert_eq!(e.observe(&sample("a", true, 10_000.0, 1_000.0, 100.0)), Outcome::Snap);
+        assert_eq!(e.epoch, 1);
+        assert!((e.position_at(2_000.0) - 11_000.0).abs() < 1e-6);
+        assert_eq!(e.observe(&sample("b", true, 0.0, 2_000.0, 100.0)), Outcome::Snap);
+        assert_eq!(e.observe(&sample("b", false, 1_000.0, 3_000.0, 100.0)), Outcome::Snap);
+        assert_eq!(e.position_at(9_000.0), 1_000.0);
+        assert_eq!(e.observe(&sample("b", false, 1_000.0, 4_000.0, 100.0)), Outcome::Paused);
+        // Scrubbed while paused.
+        assert_eq!(e.observe(&sample("b", false, 5_000.0, 5_000.0, 100.0)), Outcome::Snap);
+        assert_eq!(e.observe(&sample("b", true, 5_000.0, 6_000.0, 100.0)), Outcome::Snap);
+        assert_eq!(e.epoch, 5);
+    }
+
+    #[test]
+    fn small_errors_are_corrected_gradually_not_ignored() {
+        let mut e = SyncEstimator::default();
+        e.observe(&sample("a", true, 10_000.0, 0.0, 100.0));
+        // The true stream is 300 ms ahead of the first sample (e.g. it was a lucky/unlucky one).
+        let truth = |t: f64| 10_300.0 + t;
+        let mut last_err = f64::MAX;
+        for i in 1..=30 {
+            let t = i as f64 * 1000.0;
+            let out = e.observe(&sample("a", true, truth(t), t, 100.0));
+            assert_ne!(out, Outcome::Snap, "300 ms of drift must not snap");
+            let err = (truth(t) - e.position_at(t)).abs();
+            assert!(err <= last_err + 1e-6, "error should shrink: {err} after {last_err}");
+            last_err = err;
+        }
+        // The old code ignored anything under 750 ms forever; now it converges.
+        assert!(last_err < 20.0, "converged to within 20 ms, got {last_err}");
+        assert_eq!(e.epoch, 1);
+    }
+
+    #[test]
+    fn big_error_and_backward_seek_snap() {
+        let mut e = SyncEstimator::default();
+        e.observe(&sample("a", true, 10_000.0, 0.0, 100.0));
+        // Jumped ahead 5 s.
+        assert_eq!(e.observe(&sample("a", true, 16_000.0, 1_000.0, 100.0)), Outcome::Snap);
+        assert!((e.position_at(1_000.0) - 16_000.0).abs() < 1e-6);
+        // Scrubbed back 1 s: backwards jumps snap at a lower threshold.
+        assert_eq!(e.observe(&sample("a", true, 16_000.0, 2_000.0, 100.0)), Outcome::Snap);
+        assert!((e.position_at(2_000.0) - 16_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn slow_requests_are_downweighted_or_rejected() {
+        let mut e = SyncEstimator::default();
+        let truth = |t: f64| 50_000.0 + t;
+        let mut t = 0.0;
+        for i in 0..20 {
+            t = i as f64 * 1000.0;
+            // Fast requests with ±40 ms of noise.
+            e.observe(&sample("a", true, truth(t) + 40.0 * noise(i), t, 80.0));
+        }
+        let before = e.position_at(t) - truth(t);
+        assert!(before.abs() < 40.0);
+
+        // A 2 s request whose midpoint guess is 700 ms off: within its own uncertainty, so it
+        // must not snap, and it must barely move a well-settled estimate.
+        t += 1000.0;
+        let out = e.observe(&sample("a", true, truth(t) + 700.0, t, 2_000.0));
+        assert_ne!(out, Outcome::Snap);
+        assert!((e.position_at(t) - truth(t)).abs() < 80.0, "slow sample moved the estimate too much");
+
+        // Way too slow to be useful at all.
+        t += 1000.0;
+        assert_eq!(e.observe(&sample("a", true, truth(t) + 1_000.0, t, 3_000.0)), Outcome::Rejected);
+
+        // A single fast but wild sample (400 ms off) is rejected as an outlier...
+        t += 1000.0;
+        assert_eq!(e.observe(&sample("a", true, truth(t) + 400.0, t, 80.0)), Outcome::Rejected);
+        assert!((e.position_at(t) - truth(t)).abs() < 80.0);
+        // ...and a normal one afterwards is accepted.
+        t += 1000.0;
+        assert_eq!(e.observe(&sample("a", true, truth(t), t, 80.0)), Outcome::Corrected);
+    }
+
+    #[test]
+    fn persistent_shift_is_accepted_after_two_outliers() {
+        let mut e = SyncEstimator::default();
+        let mut t = 0.0;
+        for i in 0..20 {
+            t = i as f64 * 1000.0;
+            e.observe(&sample("a", true, 1_000.0 + t, t, 80.0));
+        }
+        // The remote stream really shifted by +500 ms (e.g. the phone caught up after a stall).
+        t += 1000.0;
+        assert_eq!(e.observe(&sample("a", true, 1_500.0 + t, t, 80.0)), Outcome::Rejected);
+        t += 1000.0;
+        assert_eq!(e.observe(&sample("a", true, 1_500.0 + t, t, 80.0)), Outcome::Corrected);
+        assert!((e.position_at(t) - (1_500.0 + t)).abs() < 100.0);
+        assert_eq!(e.epoch, 1, "a shift under the snap threshold is corrected, not snapped");
+    }
+
+    #[test]
+    fn emits_small_corrections() {
+        let base = RemotePlaying {
+            track_id: "x".into(),
+            title: "t".into(),
+            artist: "a".into(),
+            album: String::new(),
+            art_url: None,
+            duration_ms: 200_000,
+            position_ms: 10_000,
+            updated_at_ms: 1_000_000,
+            playing: true,
+            device: None,
+            sync_epoch: 1,
+        };
+        let moved = |dt: i64, dp: i64| RemotePlaying { position_ms: 10_000 + dt + dp, updated_at_ms: 1_000_000 + dt, ..base.clone() };
+        assert!(!meaningfully_changed(&Some(base.clone()), &Some(moved(1000, 5))));
+        assert!(meaningfully_changed(&Some(base.clone()), &Some(moved(1000, 40))));
+        assert!(meaningfully_changed(&Some(base.clone()), &Some(RemotePlaying { sync_epoch: 2, ..moved(1000, 0) })));
+    }
+
+    #[test]
+    fn quick_polls_after_snap_then_normal() {
+        let mut p = Poller::new();
+        assert_eq!(p.playing_delay(true, None), QUICK_POLL);
+        assert_eq!(p.playing_delay(false, None), QUICK_POLL);
+        assert_eq!(p.playing_delay(false, None), Duration::from_secs(1));
+        // Another snap right away doesn't grant another burst.
+        assert_eq!(p.playing_delay(true, None), Duration::from_secs(1));
+        // Near the end of a track, poll right after it should end.
+        assert_eq!(p.playing_delay(false, Some(400)), Duration::from_millis(550));
     }
 }

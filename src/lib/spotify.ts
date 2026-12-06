@@ -16,10 +16,13 @@ export type RemotePlaying = {
   album: string
   artUrl: string | null
   durationMs: number
+  /** Filtered estimate at `updatedAtMs` (Unix ms, same clock as Date.now()), not a raw Spotify sample. */
   positionMs: number
   updatedAtMs: number
   playing: boolean
   device: string | null
+  /** Changes when the estimate was reset (track change, play/pause, seek): jump instead of easing. */
+  syncEpoch: number
 }
 
 export type SpotifyStatus = {

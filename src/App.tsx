@@ -7,7 +7,7 @@ import { useArtPalette } from './lib/artColors'
 import { AudioProvider } from './lib/audio'
 import { ClockProvider } from './lib/clock'
 import { demoLyrics, SAMPLE_ID } from './lib/demo'
-import { desktop, useOverlay } from './lib/desktop'
+import { desktop, overlayShortcut, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
 import { resolvePalette } from './lib/palette'
 import { usePlayer } from './lib/player'
@@ -261,7 +261,11 @@ export default function App() {
                   fontFor={fontFor}
                   themeId={settings.themeId}
                   visualizerId={viz?.id ?? null}
-                  onTheme={(id) => update({ themeId: id })}
+                  onTheme={(id) => {
+                    update({ themeId: id })
+                    // Picking a style closes the library so you see it straight away.
+                    setGalleryOpen(false)
+                  }}
                   onVisualizer={(id) => update({ visualizer: id })}
                   onTour={startTour}
                 />
@@ -302,7 +306,7 @@ export default function App() {
 
           {overlay && overlayHint && (
             <div className="glass fixed bottom-8 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 text-sm text-white">
-              Overlay on · press Ctrl+Shift+L or use the tray icon to exit
+              Overlay on · press {overlayShortcut} or use the tray icon to exit
             </div>
           )}
         </main>

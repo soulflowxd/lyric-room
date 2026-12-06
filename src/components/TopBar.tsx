@@ -17,14 +17,23 @@ import {
   MonitorUp,
   Palette as PaletteIcon,
   PictureInPicture2,
+  Plus,
   Smartphone,
   Type,
   X,
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { desktop } from '../lib/desktop'
+import { credentialStoreName, desktop, overlayShortcut } from '../lib/desktop'
 import { monitorLabel, secondScreen, useSecondScreen } from '../lib/screen'
-import { FONTS, type CustomColors, type Settings } from '../lib/settings'
+import { useActiveSource } from '../lib/player'
+import {
+  clampRemoteSync,
+  FONTS,
+  REMOTE_SYNC_LIMIT_MS,
+  REMOTE_SYNC_STEP_MS,
+  type CustomColors,
+  type Settings,
+} from '../lib/settings'
 import { isValidClientId, SPOTIFY_REDIRECT_URI, type SpotifyRemote } from '../lib/spotify'
 import type { Palette } from '../lib/types'
 
@@ -186,6 +195,70 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
+const formatSync = (ms: number) =>
+  ms === 0 ? 'In sync' : `${ms > 0 ? '+' : '−'}${(Math.abs(ms) / 1000).toFixed(2)}s`
+
+/**
+ * Global offset for Spotify on another device (a phone's Bluetooth or speaker latency).
+ * Separate from the per-song timing; shown only while following another device.
+ */
+function PhoneSync({ value, onChange }: { value: number; onChange: (ms: number) => void }) {
+  const set = (ms: number) => onChange(clampRemoteSync(ms))
+  const nudge = 'press grid size-8 shrink-0 place-items-center rounded-lg bg-white/10 outline-none hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-40'
+  return (
+    <div className="mt-4 border-t border-white/10 pt-4">
+      <Label>Phone sync · {formatSync(value)}</Label>
+      <p className="pb-2 text-xs text-white/60">
+        For every song playing on another device. Use it if lyrics are always early or late there.
+      </p>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={nudge}
+          aria-label="Phone sync: lyrics 50 ms earlier"
+          disabled={value <= -REMOTE_SYNC_LIMIT_MS}
+          onClick={() => set(value - REMOTE_SYNC_STEP_MS)}
+        >
+          <Minus className="size-4" />
+        </button>
+        <Slider.Root
+          className="relative flex h-6 grow touch-none items-center select-none"
+          min={-REMOTE_SYNC_LIMIT_MS}
+          max={REMOTE_SYNC_LIMIT_MS}
+          step={REMOTE_SYNC_STEP_MS}
+          value={[value]}
+          onValueChange={([v]) => set(v)}
+          aria-label="Phone sync offset"
+        >
+          <Slider.Track className="relative h-1 grow rounded-full bg-white/20">
+            <Slider.Range className="absolute h-full rounded-full bg-white" />
+          </Slider.Track>
+          <Slider.Thumb
+            aria-valuetext={formatSync(value)}
+            className="block size-4 rounded-full bg-white shadow outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          />
+        </Slider.Root>
+        <button
+          type="button"
+          className={nudge}
+          aria-label="Phone sync: lyrics 50 ms later"
+          disabled={value >= REMOTE_SYNC_LIMIT_MS}
+          onClick={() => set(value + REMOTE_SYNC_STEP_MS)}
+        >
+          <Plus className="size-4" />
+        </button>
+      </div>
+      <button
+        className="press mt-2 rounded-lg px-2 py-1 text-xs text-white/70 hover:bg-white/10 disabled:opacity-40"
+        disabled={value === 0}
+        onClick={() => set(0)}
+      >
+        Reset phone sync
+      </button>
+    </div>
+  )
+}
+
 /** "Phone & other devices": sign in to the Spotify Web API to follow playback on another device. */
 function DevicesPanel({
   spotify,
@@ -299,7 +372,7 @@ function DevicesPanel({
         )}
       </div>
       <p className="pt-4 text-xs text-white/50">
-        Sign-in is stored in Windows Credential Manager. Only Spotify's own servers are contacted.
+        Sign-in is stored in {credentialStoreName}. Only Spotify's own servers are contacted.
       </p>
     </>
   )
@@ -440,6 +513,7 @@ export function TopBar(p: Props) {
     highlight: p.palette.highlight,
     secondary: p.palette.secondary,
   }
+  const remoteActive = useActiveSource() === 'remote'
   return (
     <Tooltip.Provider delayDuration={400}>
       <header
@@ -672,6 +746,9 @@ export function TopBar(p: Props) {
             >
               Reset timing
             </button>
+            {remoteActive && (
+              <PhoneSync value={p.settings.remoteSyncMs} onChange={(ms) => p.update({ remoteSyncMs: ms })} />
+            )}
           </Panel>
 
           {p.secondScreen ? (
@@ -693,7 +770,7 @@ export function TopBar(p: Props) {
 
               <ScreenPanel />
 
-              <IconButton label="Overlay on desktop (Ctrl+Shift+L)" onClick={() => desktop.setOverlay(true)}>
+              <IconButton label={`Overlay on desktop (${overlayShortcut})`} onClick={() => desktop.setOverlay(true)}>
                 <PictureInPicture2 className="size-4" />
               </IconButton>
               <span className="mx-1 h-4 w-px bg-white/15" aria-hidden />

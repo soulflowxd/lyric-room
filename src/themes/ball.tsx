@@ -189,6 +189,8 @@ function SphereTheme(props: ThemeProps) {
     // Words travel the way the text is read: down the page, and sideways toward the reading
     // direction (left-to-right for English; right-to-left only for Arabic, Hebrew and similar).
     let sideDir: Dir = 3
+    // Turns always spin one way: clockwise for left-to-right scripts, counter-clockwise for RTL.
+    let spin = 1
     const planAt = (L: number): Plan => {
       const i = Math.max(0, L + 1)
       while (plans.length <= i) {
@@ -200,12 +202,11 @@ function SphereTheme(props: ThemeProps) {
         const prev = plans[j - 1]
         const r1 = hash(seed, j * 3 + 1)
         const r2 = hash(seed, j * 3 + 2)
-        const r3 = hash(seed, j * 3 + 3)
         // Only two directions follow reading order (down, and sideways with the script), so mostly
         // alternate between them and sometimes keep the same one for another line.
         const dir: Dir = r1 < 0.7 ? (isH(prev.dir) ? 1 : sideDir) : prev.dir
         const axisChange = isH(dir) !== isH(prev.dir)
-        const turn = r2 < (axisChange ? 0.7 : 0.25) ? (r3 < 0.5 ? -1 : 1) : 0
+        const turn = r2 < (axisChange ? 0.7 : 0.25) ? spin : 0
         plans.push({ dir, turns: prev.turns + turn })
       }
       return plans[i]
@@ -217,7 +218,6 @@ function SphereTheme(props: ThemeProps) {
     let turnPos = NaN
     let turnVel = 0
     let rimH = 0
-    let lastBeat = 0
     let clock = 0
     let shownIdx = -1
     let prevIdx = -1
@@ -255,6 +255,7 @@ function SphereTheme(props: ThemeProps) {
         seed = strHash(`${seqTitle ?? ''}|${p.lyrics.lines.length}|${p.lyrics.lines[0]?.text ?? ''}`)
         plans = []
         sideDir = isRtl(p.lyrics) ? 2 : 3
+        spin = sideDir === 3 ? 1 : -1
       }
       const { tokens } = seq
       const n = tokens.length
@@ -286,7 +287,7 @@ function SphereTheme(props: ThemeProps) {
       }
 
       // ---- motion: critically damped springs for the roll and the quarter turns ----
-      const idle = curTok?.kind === 'gap' && !reduced ? 0.14 * Math.sin(clock * 1.1) : 0
+      const idle = 0
       if (Number.isNaN(pos)) pos = target - (reduced ? 0 : 1.5)
       if (Number.isNaN(turnPos)) turnPos = curPlan.turns
       if (reduced) {
@@ -296,8 +297,9 @@ function SphereTheme(props: ThemeProps) {
         turnVel = 0
       } else {
         // After a seek don't tumble through dozens of words or spin through many turns.
-        if (Math.abs(target - pos) > 6) {
-          pos = target - Math.sign(target - pos) * 1.4
+        // Far seeks, and any seek backwards, re-enter by rolling forward into place.
+        if (Math.abs(target - pos) > 6 || target < pos - 0.5) {
+          pos = target - 1.4 // always roll forward into place, even after seeking back
           vel = 0
         }
         if (Math.abs(curPlan.turns - turnPos) > 1.5) {
@@ -308,18 +310,21 @@ function SphereTheme(props: ThemeProps) {
         const c = 2 * Math.sqrt(k)
         const kt = 46
         const ctn = 2 * Math.sqrt(kt)
-        if (a.beat > 0.75 && lastBeat < 0.5) vel += 1.4 * (0.5 + a.bass)
-        // Sub-stepped so the motion keeps real time even when frames are slow.
+                // Sub-stepped so the motion keeps real time even when frames are slow.
         const steps = Math.ceil(springDt / (1 / 120))
         const h1 = springDt / steps
         for (let i = 0; i < steps; i++) {
           vel += ((target + idle - pos) * k - vel * c) * h1
           pos += vel * h1
+          // One-way only: never overshoot the word and come back.
+          if (pos > target) {
+            pos = target
+            vel = 0
+          }
           turnVel += ((curPlan.turns - turnPos) * kt - turnVel * ctn) * h1
           turnPos += turnVel * h1
         }
       }
-      lastBeat = a.beat
       rimH += ((isH(curPlan.dir) ? 1 : 0) - rimH) * (reduced ? 1 : 1 - Math.exp(-dt * 5))
 
       // ---- geometry ----

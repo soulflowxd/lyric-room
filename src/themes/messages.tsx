@@ -457,9 +457,32 @@ function Typing({ side, palette, preview, reduce }: { side: Side; palette: Palet
   )
 }
 
-function Receipt({ text, palette }: { text: string; palette: Palette }) {
-  return <div style={{ alignSelf: 'flex-end', fontSize: '0.62em', color: palette.secondary, padding: '0.15em 0.3em 0' }}>{text}</div>
+function Receipt({ label, time, palette }: { label: string; time: string | null; palette: Palette }) {
+  return (
+    <div style={{ alignSelf: 'flex-end', fontSize: '0.62em', color: palette.secondary, padding: '0.15em 0.3em 0' }}>
+      <span style={{ fontWeight: 600 }}>{label}</span>
+      {time && ` ${time}`}
+    </div>
+  )
 }
+
+/** Centred timestamp like iMessage's "Today 9:41 PM", but the time is where we are in the song. */
+function Stamp({ time, palette }: { time: string; palette: Palette }) {
+  return (
+    <div style={{ textAlign: 'center', fontSize: '0.62em', color: palette.secondary, padding: '0.5em 0 0.75em', flexShrink: 0 }}>
+      <span style={{ fontWeight: 600 }}>Today</span> {time}
+    </div>
+  )
+}
+
+/** Song position as m:ss. */
+const songTime = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** A new "conversation" starts after an instrumental break or a long pause between lines. */
+const STAMP_GAP_MS = 15_000
 
 // ---------- theme ----------
 
@@ -490,7 +513,9 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
       lastSent = k
       break
     }
-  const receipt = lastSent >= 0 ? (shown.slice(lastSent + 1).some((e) => e.side === 0) ? 'Read' : 'Delivered') : null
+  // "Read" carries the song time the reply came in, like iMessage's "Read 9:41 PM".
+  const reply = lastSent >= 0 ? shown.slice(lastSent + 1).find((e) => e.side === 0) : undefined
+  const receipt = lastSent < 0 ? null : reply ? { label: 'Read', time: lyrics.synced ? songTime(reply.line.start) : null } : { label: 'Delivered', time: null }
 
   // Unsynced lyrics: static thread you can scroll from the top.
   useEffect(() => {
@@ -531,9 +556,7 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
           padding: preview ? '0.4em 0.6em 0.5em' : '1em max(1em, 4cqw) 24px',
         }}
       >
-        <div style={{ textAlign: 'center', fontSize: '0.62em', color: palette.secondary, padding: '0.5em 0 0.75em', flexShrink: 0 }}>
-          <span style={{ fontWeight: 600 }}>Today</span> 9:41 PM
-        </div>
+        <Stamp time={lyrics.synced && shown.length ? songTime(shown[0].line.start) : '0:00'} palette={palette} />
 
         {shown.map((e, k) => {
           const nextE = shown[k + 1]
@@ -541,8 +564,15 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
           // When the typing bubble continues this sender's group, it takes the tail instead.
           const tail = lastOfGroup && !(k === shown.length - 1 && typing && typingSide === e.side)
           const gapAfter = nextE && nextE.side !== e.side
+          const prevE = shown[k - 1]
+          // Stamp before a message that follows an instrumental break or a long pause.
+          const stamp =
+            lyrics.synced &&
+            !!prevE &&
+            (lyrics.lines.slice(prevE.i + 1, e.i).some((l) => l.gap) || e.line.start - prevE.line.start > STAMP_GAP_MS)
           return (
             <div key={e.i} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, paddingBottom: gapAfter ? '0.5em' : '0.12em' }}>
+              {stamp && <Stamp time={songTime(e.line.start)} palette={palette} />}
               <Bubble
                 e={e}
                 palette={palette}
@@ -552,7 +582,7 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
                 preview={preview}
                 reduce={reduce}
               />
-              {k === lastSent && receipt && <Receipt text={receipt} palette={palette} />}
+              {k === lastSent && receipt && <Receipt label={receipt.label} time={receipt.time} palette={palette} />}
             </div>
           )
         })}

@@ -3,19 +3,29 @@
 //! On Windows, opening an *input* stream on the default *output* device gives a
 //! WASAPI loopback capture: we hear what the speakers play. Samples stay in
 //! memory on this PC; only 16 band levels per frame are sent to the UI.
+//!
+//! macOS has no loopback without ScreenCaptureKit, so capture is unavailable there:
+//! no `audio-frame` events are sent and the UI's built-in synthetic beat drives the
+//! visuals, the same fallback used for Spotify on a phone.
 
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
+#[cfg(windows)]
+use tauri::Emitter;
 
 pub const BANDS: usize = 16;
+#[cfg(windows)]
 const FFT_SIZE: usize = 2048;
+#[cfg(windows)]
 const FRAME: Duration = Duration::from_millis(25);
 
 #[derive(Serialize, Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Frame {
     bands: [f32; BANDS],
     level: f32,
@@ -51,6 +61,7 @@ pub fn set_audio_capture(window: tauri::WebviewWindow, state: tauri::State<'_, A
     state.set_wanted(window.label(), enabled);
 }
 
+#[cfg(windows)]
 struct Shared {
     /// Mono ring of the latest samples.
     ring: Vec<f32>,
@@ -58,6 +69,12 @@ struct Shared {
     last_data: Option<Instant>,
 }
 
+#[cfg(not(windows))]
+pub fn spawn(_app: AppHandle, _enabled: Arc<AtomicBool>) {
+    log::info!("system-audio capture is unavailable on this platform; visuals use the built-in beat");
+}
+
+#[cfg(windows)]
 pub fn spawn(app: AppHandle, enabled: Arc<AtomicBool>) {
     std::thread::spawn(move || loop {
         if !enabled.load(Ordering::Relaxed) {
@@ -72,6 +89,7 @@ pub fn spawn(app: AppHandle, enabled: Arc<AtomicBool>) {
     });
 }
 
+#[cfg(windows)]
 fn run_capture(app: &AppHandle, enabled: &AtomicBool) -> Result<(), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -175,6 +193,7 @@ fn run_capture(app: &AppHandle, enabled: &AtomicBool) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 struct Analyzer {
     fft: Arc<dyn rustfft::Fft<f32>>,
     window: Vec<f32>,
@@ -186,6 +205,7 @@ struct Analyzer {
     last_beat: Instant,
 }
 
+#[cfg(windows)]
 impl Analyzer {
     fn new(sample_rate: f32) -> Self {
         let fft = rustfft::FftPlanner::new().plan_fft_forward(FFT_SIZE);

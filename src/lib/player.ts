@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { demoTrack, sampleTrack } from './demo'
 import { isSecondScreen } from './screen'
+import { getRemoteSyncMs } from './settings'
 import type { RemotePlaying, SpotifyRemote } from './spotify'
+import { fromSample, readClock, retarget, type SyncClock } from './syncClock'
 import type { Track } from './types'
 
 /** Shape emitted by the Rust media-session reader (src-tauri/src/media.rs). */
@@ -35,7 +37,26 @@ export type PlayerState = {
   device: string | null
 }
 
-type ClockBase = { positionMs: number; updatedAtMs: number; playing: boolean; source?: Source }
+type ClockBase = SyncClock & {
+  source?: Source
+  /** Remote only: track and estimator epoch the base came from. A change means jump, not glide. */
+  remoteKey?: string
+  epoch?: number
+}
+
+/** The source this window is showing, for UI outside the player (e.g. the phone sync control). */
+let activeSource: Source = 'demo'
+const sourceListeners = new Set<() => void>()
+function setActiveSource(s: Source) {
+  if (s === activeSource) return
+  activeSource = s
+  sourceListeners.forEach((l) => l())
+}
+const subscribeSource = (l: () => void) => {
+  sourceListeners.add(l)
+  return () => sourceListeners.delete(l)
+}
+export const useActiveSource = (): Source => useSyncExternalStore(subscribeSource, () => activeSource)
 
 /** How long a new choice of source must hold before we switch, so one odd sample doesn't flicker the view. */
 const SWITCH_GRACE_MS = 1500
@@ -95,7 +116,7 @@ function useStickySource(desired: Source): Source {
 export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pick<SpotifyRemote, 'now' | 'art'>) {
   const [now, setNow] = useState<NowPlaying | null>(null)
   const [art, setArt] = useState<Art | null>(null)
-  const clock = useRef<ClockBase>({ positionMs: 0, updatedAtMs: Date.now(), playing: true })
+  const clock = useRef<ClockBase>(fromSample({ positionMs: 0, updatedAtMs: Date.now(), playing: true }, Date.now()))
   const [demoStart] = useState(initialDemoEpoch)
   useEffect(() => {
     if (!isSecondScreen) localStorage.setItem(DEMO_EPOCH_KEY, String(demoStart))
@@ -138,6 +159,7 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
   const source: Source = forceDemo ? 'demo' : sampleOf(sticky) ? sticky : desired
   const sample = sampleOf(source)
   const live = sample !== null
+  useEffect(() => setActiveSource(source), [source])
 
   // Keep the extrapolation base in a ref so getTime stays stable across renders.
   // If the player resumes without refreshing its timestamp, extrapolating from the old
@@ -145,14 +167,25 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
   if (sample && sampleRef.current !== sample) {
     sampleRef.current = sample
     const prev = clock.current
-    // Only compare timestamps from the same source: local and remote clocks aren't comparable.
-    const resumedStale =
-      prev.source === source && sample.playing && !prev.playing && sample.updatedAtMs <= prev.updatedAtMs
-    clock.current = {
-      positionMs: sample.positionMs,
-      updatedAtMs: resumedStale ? Date.now() : sample.updatedAtMs,
-      playing: sample.playing,
-      source,
+    const nowMs = Date.now()
+    if (source === 'remote' && 'syncEpoch' in sample) {
+      // Rust sends a filtered estimate stamped just before emitting. Glide into small
+      // corrections; jump on a new track, a new estimator epoch (seek, play/pause) or a
+      // switch from another source.
+      const remoteKey = `${sample.trackId}:${sample.durationMs}`
+      const snap = prev.source !== 'remote' || prev.remoteKey !== remoteKey || prev.epoch !== sample.syncEpoch
+      clock.current = { ...retarget(prev, sample, nowMs, snap), source, remoteKey, epoch: sample.syncEpoch }
+    } else {
+      // Only compare timestamps from the same source: local and remote clocks aren't comparable.
+      const resumedStale =
+        prev.source === source && sample.playing && !prev.playing && sample.updatedAtMs <= prev.updatedAtMs
+      clock.current = {
+        ...fromSample(
+          { positionMs: sample.positionMs, updatedAtMs: resumedStale ? nowMs : sample.updatedAtMs, playing: sample.playing },
+          nowMs,
+        ),
+        source,
+      }
     }
   }
 
@@ -182,12 +215,17 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
     state = { mode: 'demo', source: 'demo', track: demo, playing: true, sourceApp: null, isSpotify: false, device: null }
   }
 
-  /** Raw position in ms (without user offset). */
+  /**
+   * Position in ms, without the per-song offset. For Spotify on another device it includes
+   * the global "phone sync" offset (positive = lyrics later), which covers the device's
+   * constant audio latency (e.g. Bluetooth) relative to what Spotify reports.
+   */
   const getPosition =
     live && sample
       ? () => {
           const c = clock.current
-          const p = c.playing ? c.positionMs + (Date.now() - c.updatedAtMs) : c.positionMs
+          let p = readClock(c, Date.now())
+          if (c.source === 'remote') p = Math.max(0, p - getRemoteSyncMs())
           return sample.durationMs > 0 ? Math.min(p, sample.durationMs) : p
         }
       : () => (Date.now() - demoStart) % demo.durationMs
