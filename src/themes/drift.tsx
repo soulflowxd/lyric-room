@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef } from 'react'
 import { useLyricCursor } from '../lib/clock'
+import { useSeekLine } from '../lib/seekLine'
 import type { Line, ThemeDef, ThemeProps } from '../lib/types'
 
 const sizeFactor = (text: string) => (text.length > 40 ? 0.6 : text.length > 24 ? 0.78 : 1)
@@ -12,6 +13,7 @@ function lastSungLine(lines: Line[], before: number): number {
 
 function Drift({ lyrics, track, palette, font, scale, preview, overlay }: ThemeProps) {
   const { lineIndex, wordIndex } = useLyricCursor(lyrics)
+  const seekLine = useSeekLine(lyrics, preview)
   const reduce = useReducedMotion()
   const wallRef = useRef<HTMLDivElement>(null)
   const still = preview || !!reduce
@@ -81,6 +83,7 @@ function Drift({ lyrics, track, palette, font, scale, preview, overlay }: ThemeP
           {ghost && line && !line.gap && (
             <motion.div
               key={`ghost-${ghostIndex}`}
+              {...seekLine(ghostIndex)}
               initial={{ opacity: 0 }}
               animate={{ opacity: 0.22 }}
               exit={{ opacity: 0 }}

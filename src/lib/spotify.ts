@@ -31,6 +31,10 @@ export type SpotifyStatus = {
   user: string | null
   device: string | null
   error: string | null
+  /** The sign-in allows controlling playback (older sign-ins must reconnect). */
+  canControl: boolean
+  /** A playback command was refused: the account isn't Premium. */
+  needsPremium: boolean
 }
 
 type Art = { key: string; dataUrl: string }
@@ -48,7 +52,15 @@ export type SpotifyRemote = {
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
-const idle: SpotifyStatus = { connected: false, connecting: false, user: null, device: null, error: null }
+const idle: SpotifyStatus = {
+  connected: false,
+  connecting: false,
+  user: null,
+  device: null,
+  error: null,
+  canControl: false,
+  needsPremium: false,
+}
 
 /** Spotify Client IDs are 32 hex characters. */
 export const isValidClientId = (s: string) => /^[0-9a-z]{32}$/i.test(s.trim())

@@ -6,11 +6,33 @@
 //!   already running (we never launch it). The first query triggers the macOS
 //!   Automation permission prompt ("Lyric Room wants to control Spotify").
 
+use crate::control::{self, Action, Command, Pending};
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::AppHandle;
-#[cfg(not(target_os = "macos"))]
-use tauri::{Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Which transport controls the player accepts right now.
+#[derive(Serialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Controls {
+    pub play_pause: bool,
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
+}
+
+impl Controls {
+    pub const ALL: Controls = Controls { play_pause: true, next: true, previous: true, seek: true };
+
+    fn allows(&self, cmd: Command) -> bool {
+        match cmd {
+            Command::Toggle => self.play_pause,
+            Command::Next => self.next,
+            Command::Previous => self.previous,
+            Command::Seek(_) => self.seek,
+        }
+    }
+}
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +48,7 @@ pub struct NowPlaying {
     /// Unix ms when `position_ms` was sampled by the player.
     pub updated_at_ms: i64,
     pub playing: bool,
+    pub controls: Controls,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -40,6 +63,8 @@ pub struct Art {
 pub struct MediaState {
     pub now: Mutex<Option<NowPlaying>>,
     pub art: Mutex<Option<Art>>,
+    /// Set after a command until the player reports its effect (see `control::Pending`).
+    pending: Mutex<Option<Pending>>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +109,7 @@ fn meaningfully_changed(prev: &Option<NowPlaying>, next: &Option<NowPlaying>) ->
                 || a.playing != b.playing
                 || a.duration_ms != b.duration_ms
                 || a.source_app != b.source_app
+                || a.controls != b.controls
             {
                 return true;
             }
@@ -98,9 +124,126 @@ fn meaningfully_changed(prev: &Option<NowPlaying>, next: &Option<NowPlaying>) ->
     }
 }
 
+/// Stores a new sample and tells the windows if it differs from what they extrapolate.
+/// Right after a command, samples that still show the old state are held back (see
+/// `control::Pending`), so the UI doesn't bounce back while the player catches up.
+fn publish(app: &AppHandle, next: Option<NowPlaying>) {
+    let state = app.state::<MediaState>();
+    {
+        let mut pending = state.pending.lock().unwrap();
+        if let Some(p) = *pending {
+            let met = next.as_ref().is_some_and(|n| p.met(n.playing, n.position_ms, n.updated_at_ms));
+            if !met && !p.expired(std::time::Instant::now()) {
+                return;
+            }
+            *pending = None;
+        }
+    }
+    let changed = {
+        let mut cur = state.now.lock().unwrap();
+        let changed = meaningfully_changed(&cur, &next);
+        if changed {
+            *cur = next.clone();
+        }
+        changed
+    };
+    if changed {
+        let _ = app.emit("now-playing", next);
+    }
+}
+
+/// Sets the state the UI should show right away after a command, and holds back stale
+/// samples until the player agrees (or `control::PENDING_FOR` passes).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn publish_predicted(app: &AppHandle, predicted: NowPlaying, pending: Pending) {
+    let state = app.state::<MediaState>();
+    *state.pending.lock().unwrap() = Some(pending);
+    *state.now.lock().unwrap() = Some(predicted.clone());
+    let _ = app.emit("now-playing", Some(predicted));
+}
+
+/// Play/pause, next, previous or seek on this computer's Spotify app.
+pub async fn control(app: &AppHandle, action: Action, position_ms: Option<u64>) -> Result<(), String> {
+    let cur = app.state::<MediaState>().now.lock().unwrap().clone();
+    let Some(cur) = cur.filter(|n| n.is_spotify) else {
+        return Err("Spotify isn't open on this computer.".into());
+    };
+    let cmd = control::validate(action, position_ms, cur.duration_ms)?;
+    if !cur.controls.allows(cmd) {
+        return Err(match cmd {
+            Command::Seek(_) => "Spotify doesn't allow seeking from other apps right now.",
+            _ => "Spotify doesn't allow that right now.",
+        }
+        .into());
+    }
+    let fresh = tauri::async_runtime::spawn_blocking(move || run_local(cmd))
+        .await
+        .map_err(|_| "Couldn't control Spotify.".to_string())??;
+    after_command(app, &cur, cmd, fresh);
+    Ok(())
+}
+
+/// Publishes the result of a command at once instead of waiting for the next poll.
+fn after_command(app: &AppHandle, before: &NowPlaying, cmd: Command, fresh: Option<NowPlaying>) {
+    let now = now_ms();
+    let pos_now = if before.playing { before.position_ms + (now - before.updated_at_ms).max(0) } else { before.position_ms };
+    let expect = match cmd {
+        Command::Toggle => Some(Pending::new(Some(!before.playing), None, !before.playing, now)),
+        Command::Seek(ms) => Some(Pending::new(None, Some(ms as i64), before.playing, now)),
+        // The next track isn't known in advance: show whatever the player says.
+        Command::Next | Command::Previous => None,
+    };
+    match (expect, fresh) {
+        (Some(p), Some(f)) if !p.met(f.playing, f.position_ms, f.updated_at_ms) => {
+            let mut predicted = before.clone();
+            predicted.updated_at_ms = now;
+            match cmd {
+                Command::Toggle => {
+                    predicted.playing = !before.playing;
+                    predicted.position_ms = pos_now;
+                }
+                Command::Seek(ms) => predicted.position_ms = ms as i64,
+                _ => {}
+            }
+            publish_predicted(app, predicted, p);
+        }
+        (_, Some(f)) => {
+            *app.state::<MediaState>().pending.lock().unwrap() = None;
+            publish(app, Some(f));
+        }
+        (_, None) => {}
+    }
+}
+
+#[cfg(windows)]
+fn run_local(cmd: Command) -> Result<Option<NowPlaying>, String> {
+    win::command(cmd).map_err(|e| {
+        log::warn!("media command failed: {e}");
+        "Couldn't control Spotify.".to_string()
+    })?
+}
+
+#[cfg(target_os = "macos")]
+fn run_local(cmd: Command) -> Result<Option<NowPlaying>, String> {
+    mac::command(cmd)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn run_local(_cmd: Command) -> Result<Option<NowPlaying>, String> {
+    Err("Playback controls aren't supported on this system.".into())
+}
+
+/// AppleScript that seeks Spotify. Only a validated, finite, non-negative number is ever
+/// put into the script; everything else is fixed text.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_seek_script(seconds: f64) -> Option<String> {
+    (seconds.is_finite() && seconds >= 0.0 && seconds <= 86_400.0)
+        .then(|| format!("tell application id \"com.spotify.client\" to set player position to {seconds:.3}"))
+}
+
 #[cfg(windows)]
 mod win {
-    use super::{now_ms, NowPlaying};
+    use super::{now_ms, Command, Controls, NowPlaying};
     use base64::Engine;
     use windows::core::Interface;
     use windows::Media::Control::{
@@ -148,7 +291,19 @@ mod win {
         let position_ms = tl.Position()?.Duration / 10_000 - start;
         let last = tl.LastUpdatedTime()?.UniversalTime;
         let updated_at_ms = if last > EPOCH_DIFF_TICKS { (last - EPOCH_DIFF_TICKS) / 10_000 } else { now_ms() };
-        let playing = s.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing;
+        let info = s.GetPlaybackInfo()?;
+        let playing = info.PlaybackStatus()? == Status::Playing;
+        let controls = match info.Controls() {
+            Ok(c) => Controls {
+                play_pause: c.IsPlayPauseToggleEnabled().unwrap_or(false)
+                    || c.IsPlayEnabled().unwrap_or(false)
+                    || c.IsPauseEnabled().unwrap_or(false),
+                next: c.IsNextEnabled().unwrap_or(false),
+                previous: c.IsPreviousEnabled().unwrap_or(false),
+                seek: c.IsPlaybackPositionEnabled().unwrap_or(false),
+            },
+            Err(_) => Controls::default(),
+        };
         let np = NowPlaying {
             is_spotify: source_app.to_lowercase().contains("spotify"),
             source_app,
@@ -159,8 +314,37 @@ mod win {
             position_ms: position_ms.max(0),
             updated_at_ms,
             playing,
+            controls,
         };
         Ok(Some((np, s)))
+    }
+
+    /// Sends one command to Spotify's media session, then reads a fresh sample.
+    pub fn command(cmd: Command) -> windows::core::Result<Result<Option<NowPlaying>, String>> {
+        // A worker thread of the async runtime: join the multithreaded apartment (no-op if already in it).
+        unsafe {
+            use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let Some(m) = manager() else { return Ok(Err("Couldn't reach the system media controls.".into())) };
+        let Some(s) = pick_session(&m) else { return Ok(Err("Spotify isn't open on this computer.".into())) };
+        let accepted = match cmd {
+            Command::Toggle => s.TryTogglePlayPauseAsync()?.get()?,
+            Command::Next => s.TrySkipNextAsync()?.get()?,
+            Command::Previous => s.TrySkipPreviousAsync()?.get()?,
+            Command::Seek(ms) => {
+                // Timeline positions are absolute 100 ns ticks; ours are relative to the start.
+                let start = s.GetTimelineProperties()?.StartTime()?.Duration;
+                let ticks = (ms as i64).saturating_mul(10_000).saturating_add(start);
+                s.TryChangePlaybackPositionAsync(ticks)?.get()?
+            }
+        };
+        if !accepted {
+            return Ok(Err("Spotify didn't accept the command.".into()));
+        }
+        // Give Spotify a moment to update its session before sampling it.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        Ok(Ok(read(&m)?.map(|(np, _)| np)))
     }
 
     /// Album art thumbnail as (data: URL, content hash). Capped at 4 MB.
@@ -232,19 +416,9 @@ pub fn spawn(app: AppHandle) {
             #[cfg(not(windows))]
             let sample: Option<(NowPlaying, ())> = None;
 
-            let next = sample.as_ref().map(|(np, _)| np.clone());
+            publish(&app, sample.as_ref().map(|(np, _)| np.clone()));
+            #[cfg(windows)]
             let state = app.state::<MediaState>();
-            let changed = {
-                let mut cur = state.now.lock().unwrap();
-                let changed = meaningfully_changed(&cur, &next);
-                if changed {
-                    *cur = next.clone();
-                }
-                changed
-            };
-            if changed {
-                let _ = app.emit("now-playing", next.clone());
-            }
 
             // Album art: fetch on track change; retry a few times because players publish it late.
             #[cfg(windows)]
@@ -315,6 +489,8 @@ fn parse_spotify_reply(out: &str, sampled_at_ms: i64) -> Option<(NowPlaying, Opt
         position_ms,
         updated_at_ms: sampled_at_ms,
         playing: state == "playing",
+        // Spotify's AppleScript dictionary supports all of them.
+        controls: Controls::ALL,
     };
     Some((np, (!art.is_empty()).then_some(art)))
 }
@@ -332,9 +508,10 @@ fn valid_art_url(s: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{meaningfully_changed, now_ms, parse_spotify_reply, track_key, valid_art_url, Art, MediaState, NowPlaying};
+    use super::{mac_seek_script, now_ms, parse_spotify_reply, publish, track_key, valid_art_url, Art, Command, MediaState, NowPlaying};
     use base64::Engine;
-    use std::process::Command;
+    // `Command` is our playback command (control.rs); the process builder gets another name.
+    use std::process::Command as Process;
     use std::time::Duration;
     use tauri::{AppHandle, Emitter, Manager};
 
@@ -389,7 +566,7 @@ end tell
     fn osascript(script: &str) -> Result<String, String> {
         use std::io::Read;
         use std::process::Stdio;
-        let mut child = Command::new("/usr/bin/osascript")
+        let mut child = Process::new("/usr/bin/osascript")
             .arg("-e")
             .arg(script)
             .stdout(Stdio::piped())
@@ -478,18 +655,35 @@ end tell
         Some(format!("data:{mime};base64,{b64}"))
     }
 
-    fn publish(app: &AppHandle, next: Option<NowPlaying>) {
-        let state = app.state::<MediaState>();
-        let changed = {
-            let mut cur = state.now.lock().unwrap();
-            let changed = meaningfully_changed(&cur, &next);
-            if changed {
-                *cur = next.clone();
+    const PLAYPAUSE: &str = r#"tell application id "com.spotify.client" to playpause"#;
+    const NEXT: &str = r#"tell application id "com.spotify.client" to next track"#;
+    const PREVIOUS: &str = r#"tell application id "com.spotify.client" to previous track"#;
+
+    /// Sends one command to Spotify (only if it's already running), then reads a fresh sample.
+    pub fn command(cmd: Command) -> Result<Option<NowPlaying>, String> {
+        match osascript(IS_RUNNING) {
+            Ok(v) if v.trim() == "true" => {}
+            Ok(_) => return Err("Spotify isn't open on this computer.".into()),
+            Err(_) => return Err("Couldn't reach Spotify.".into()),
+        }
+        let seek;
+        let script = match cmd {
+            Command::Toggle => PLAYPAUSE,
+            Command::Next => NEXT,
+            Command::Previous => PREVIOUS,
+            Command::Seek(ms) => {
+                seek = mac_seek_script(ms as f64 / 1000.0).ok_or("That position isn't valid.")?;
+                seek.as_str()
             }
-            changed
         };
-        if changed {
-            let _ = app.emit("now-playing", next);
+        osascript(script).map_err(|e| {
+            log::warn!("Spotify AppleScript command failed: {e}");
+            "Couldn't control Spotify. Check System Settings → Privacy & Security → Automation.".to_string()
+        })?;
+        // AppleScript commands are synchronous, so this sample already shows the result.
+        match poll() {
+            Poll::Sample(s) => Ok(s.map(|(np, _)| np)),
+            _ => Ok(None),
         }
     }
 
@@ -582,6 +776,27 @@ mod tests {
         assert_eq!(np.album, "");
         assert_eq!(np.position_ms, 1000, "position is clamped to the duration");
         assert!(art.is_none());
+    }
+
+    #[test]
+    fn mac_seek_script_only_takes_finite_seconds() {
+        assert_eq!(
+            mac_seek_script(61.2345).as_deref(),
+            Some(r#"tell application id "com.spotify.client" to set player position to 61.234"#)
+        );
+        assert!(mac_seek_script(0.0).is_some());
+        assert!(mac_seek_script(f64::NAN).is_none());
+        assert!(mac_seek_script(f64::INFINITY).is_none());
+        assert!(mac_seek_script(-1.0).is_none());
+        assert!(mac_seek_script(1e300).is_none());
+    }
+
+    #[test]
+    fn controls_gate_commands() {
+        let c = Controls { play_pause: true, next: true, previous: true, seek: false };
+        assert!(c.allows(Command::Toggle));
+        assert!(!c.allows(Command::Seek(0)));
+        assert!(Controls::ALL.allows(Command::Seek(0)));
     }
 
     #[test]

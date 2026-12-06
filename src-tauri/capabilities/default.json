@@ -16,6 +16,7 @@
     "allow-get-overlay",
     "allow-set-audio-capture",
     "allow-spotify-snapshot",
+    "allow-player-control",
     "allow-spotify-connect",
     "allow-spotify-cancel-connect",
     "allow-spotify-disconnect",

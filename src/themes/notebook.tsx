@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useReducedMotion } from 'motion/react'
 import { useLyricCursor } from '../lib/clock'
+import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
 import type { Line, Lyrics, ThemeDef, ThemeProps, Track } from '../lib/types'
 
 /**
@@ -364,6 +365,7 @@ const Page = memo(function Page({
   animate,
   texture,
   preview,
+  seekLine,
 }: {
   g: Geo
   lay: Layout
@@ -373,6 +375,7 @@ const Page = memo(function Page({
   animate: boolean
   texture: boolean
   preview: boolean
+  seekLine: (line: number, tabStop?: boolean) => SeekLineProps
 }) {
   const holes = holeYs(g)
   const lh = lay.asc + lay.desc
@@ -470,6 +473,8 @@ const Page = memo(function Page({
         return (
           <span
             key={w.key}
+            // Each word is placed on its own; any word seeks to its line, but only the first is a tab stop.
+            {...seekLine(w.line, w.wi === 0)}
             style={{
               position: 'absolute',
               left: g.textX + w.x,
@@ -715,6 +720,7 @@ function Notebook({ lyrics, track, palette, font, scale, preview }: ThemeProps) 
   const wrapRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<{ w: number; h: number } | null>(null)
   const fontTick = useFontTick(font)
+  const seekLine = useSeekLine(lyrics, preview)
 
   useLayoutEffect(() => {
     const el = wrapRef.current
@@ -808,7 +814,7 @@ function Notebook({ lyrics, track, palette, font, scale, preview }: ThemeProps) 
             animation: reduce && !preview ? 'nb-fade 320ms ease both' : undefined,
           }}
         >
-          <Page g={g} lay={lay} page={page} ink={ink} mode={mode} animate={animate} texture={!preview} preview={!!preview} />
+          <Page g={g} lay={lay} page={page} ink={ink} mode={mode} animate={animate} texture={!preview} preview={!!preview} seekLine={seekLine} />
         </div>
         {flip && (
           <div
@@ -825,7 +831,7 @@ function Notebook({ lyrics, track, palette, font, scale, preview }: ThemeProps) 
           >
             {/* Opacity lives on the faces: on the 3D leaf itself it would flatten preserve-3d. */}
             <div style={{ position: 'absolute', inset: 0, backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}>
-              <Page g={g} lay={lay} page={flip.from} ink={ink} mode={{ kind: 'all' }} animate={false} texture preview={false} />
+              <Page g={g} lay={lay} page={flip.from} ink={ink} mode={{ kind: 'all' }} animate={false} texture preview={false} seekLine={seekLine} />
               <div
                 style={{
                   position: 'absolute',
@@ -861,7 +867,7 @@ function Notebook({ lyrics, track, palette, font, scale, preview }: ThemeProps) 
         {Array.from({ length: lay.pages }, (_, p) => (
           <div key={p} style={{ position: 'relative', width: g.pageW, height: g.pageH, marginLeft: g.coil, flexShrink: 0 }}>
             <Under g={g} />
-            <Page g={g} lay={lay} page={p} ink={ink} mode={{ kind: 'all' }} animate={false} texture={!preview} preview={!!preview} />
+            <Page g={g} lay={lay} page={p} ink={ink} mode={{ kind: 'all' }} animate={false} texture={!preview} preview={!!preview} seekLine={seekLine} />
             <Coils g={g} />
           </div>
         ))}

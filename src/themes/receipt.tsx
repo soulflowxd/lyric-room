@@ -1,6 +1,7 @@
 import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { useLyricCursor } from '../lib/clock'
+import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
 import type { Line, Lyrics, Palette, ThemeDef, ThemeProps, Track } from '../lib/types'
 
 /**
@@ -116,15 +117,15 @@ function Header({ track, palette, date }: { track: Track | null; palette: Palett
   )
 }
 
-type ItemProps = { line: Line; n: number; active: boolean; wordIndex: number; palette: Palette }
+type ItemProps = { line: Line; n: number; active: boolean; wordIndex: number; palette: Palette; seek: SeekLineProps }
 
-function Item({ line, n, active, wordIndex, palette }: ItemProps) {
+function Item({ line, n, active, wordIndex, palette, seek }: ItemProps) {
   if (line.gap || !line.text.trim()) {
     return <div style={{ textAlign: 'center', opacity: 0.6, padding: '0.2em 0', letterSpacing: '0.2em' }}>~ INSTRUMENTAL ~</div>
   }
   const words = line.words.length ? line.words.map((w) => w.text) : line.text.split(/\s+/)
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '2.6em 1fr auto', gap: '0.8em', padding: '0.15em 0', alignItems: 'start' }}>
+    <div {...seek} style={{ display: 'grid', gridTemplateColumns: '2.6em 1fr auto', gap: '0.8em', padding: '0.15em 0', alignItems: 'start' }}>
       <span style={{ opacity: 0.75 }}>{String(n).padStart(2, '0')}</span>
       <span style={{ textTransform: 'uppercase', overflowWrap: 'anywhere', minWidth: 0 }}>
         {words.map((w, i) => {
@@ -198,6 +199,7 @@ function Receipt({ lyrics, track, palette, font, scale, preview = false, overlay
   const reduce = !!useReducedMotion()
   const overlay = !!overlayProp || palette.bg === 'transparent'
   const animate = !reduce && !preview
+  const seekLine = useSeekLine(lyrics, preview)
 
   const date = useClockTime()
 
@@ -282,7 +284,7 @@ function Receipt({ lyrics, track, palette, font, scale, preview = false, overlay
               <Header track={track} palette={palette} date={date} />
               {shown.map(({ line, i, n: num }) => (
                 <Feed key={i} animate={animate}>
-                  <Item line={line} n={num} active={!plain && i === lineIndex} wordIndex={wordIndex} palette={palette} />
+                  <Item line={line} n={num} active={!plain && i === lineIndex} wordIndex={wordIndex} palette={palette} seek={seekLine(i)} />
                 </Feed>
               ))}
               {!plain && lineIndex < 0 && (

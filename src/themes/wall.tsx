@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useReducedMotion } from 'motion/react'
 import { useLyricCursor } from '../lib/clock'
+import { useSeekLine } from '../lib/seekLine'
 import type { Line, Palette, ThemeDef, ThemeProps } from '../lib/types'
 
 /**
@@ -59,6 +60,7 @@ function Wall({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
   const textRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef<HTMLSpanElement>(null)
   const [offset, setOffset] = useState(0)
+  const seekLine = useSeekLine(lyrics, preview)
 
   // Keep the current line about 40% down the screen.
   useLayoutEffect(() => {
@@ -127,14 +129,14 @@ function Wall({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
           }
           if (lyrics.synced && idx === lineIndex) {
             return (
-              <span key={idx} ref={activeRef}>
+              <span key={idx} ref={activeRef} {...seekLine(idx)}>
                 <ActiveLine line={l} wordIndex={wordIndex} palette={palette} swipe={swipe} animate={!preview && !reduce} />{' '}
               </span>
             )
           }
           const past = lyrics.synced && idx < lineIndex
           return (
-            <span key={idx} style={{ opacity: past ? 0.55 : 1, transition: reduce ? 'none' : 'opacity 400ms' }}>
+            <span key={idx} {...seekLine(idx)} style={{ opacity: past ? 0.55 : 1, transition: reduce ? 'none' : 'opacity 400ms' }}>
               {l.text}{' '}
             </span>
           )

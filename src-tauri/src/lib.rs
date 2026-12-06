@@ -1,4 +1,5 @@
 mod audio;
+mod control;
 mod media;
 mod screens;
 mod spotify;
@@ -152,6 +153,7 @@ pub fn run() {
         .manage(OverlayState::default())
         .manage(audio::AudioState::default())
         .manage(spotify::SpotifyState::default())
+        .manage(control::ControlState::default())
         .invoke_handler(tauri::generate_handler![
             media::get_now_playing,
             set_overlay,
@@ -161,6 +163,7 @@ pub fn run() {
             spotify::spotify_connect,
             spotify::spotify_cancel_connect,
             spotify::spotify_disconnect,
+            control::player_control,
             screens::screens_info,
             screens::open_second_screen,
             screens::close_second_screen

@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { useLyricCursor } from '../lib/clock'
+import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
 import type { Line, Palette, ThemeDef, ThemeProps, Track } from '../lib/types'
 
 const VISIBLE = 4
@@ -48,8 +49,10 @@ function Card({
   reduce,
   transparent,
   pile,
+  seek,
 }: {
   pile: boolean
+  seek: SeekLineProps
   line: Line
   track: Track | null
   palette: Palette
@@ -61,6 +64,7 @@ function Card({
 }) {
   return (
     <motion.div
+      {...seek}
       layout={!reduce}
       initial={reduce ? { opacity: 0 } : { opacity: 0, y: -24, scale: 0.97 }}
       animate={{ opacity: 1 - depth * 0.16, y: 0, scale: 1 - depth * 0.012 }}
@@ -142,6 +146,7 @@ function Notifications({ lyrics, track, palette, font, scale, preview, overlay }
   const reduce = useReducedMotion()
   const now = useClockTime()
   const transparent = palette.bg === 'transparent'
+  const seekLine = useSeekLine(lyrics, preview)
 
   // Newest first: lines already started (or the whole song when unsynced).
   const started: { line: Line; i: number }[] = []
@@ -227,6 +232,7 @@ function Notifications({ lyrics, track, palette, font, scale, preview, overlay }
                 reduce={reduce}
                 transparent={transparent}
                 pile={piled && depth === visible.length - 1}
+                seek={seekLine(i)}
               />
             ))}
           </AnimatePresence>

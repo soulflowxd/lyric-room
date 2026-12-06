@@ -4,6 +4,7 @@ import { useLyricCursor, useNow } from '../lib/clock'
 import type { Line, Lyrics, Palette, ThemeDef, ThemeProps } from '../lib/types'
 
 import { chatSides as computeSides, type Side } from '../lib/chat'
+import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
 
 function bubbleColors(side: Side, palette: Palette) {
   return side === 1
@@ -66,6 +67,7 @@ function Bubble({
   reduce,
   prevSame,
   nextSame,
+  seek,
 }: {
   line: Line
   side: Side
@@ -76,6 +78,7 @@ function Bubble({
   /** Previous / next bubble comes from the same sender: stack tightly and square off the touching corners. */
   prevSame: boolean
   nextSame: boolean
+  seek: SeekLineProps
 }) {
   const { bg, fg } = bubbleColors(side, palette)
   // Messenger-style grouping: the sender-side corners shrink where bubbles of one group touch,
@@ -83,6 +86,7 @@ function Bubble({
   const near = side ? 'Right' : 'Left'
   return (
     <motion.div
+      {...seek}
       layout
       initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 8 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -118,6 +122,7 @@ function Thread({ lyrics, track, palette, font, scale, overlay, preview }: Theme
   const { lineIndex, wordIndex } = useLyricCursor(lyrics)
   const reduce = useReducedMotion()
   const sides = useMemo(() => computeSides(lyrics.lines), [lyrics])
+  const seekLine = useSeekLine(lyrics, preview)
   const upto = lyrics.synced ? lineIndex : lyrics.lines.length - 1
   const visible = lyrics.lines
     .map((line, i) => ({ line, i }))
@@ -234,6 +239,7 @@ function Thread({ lyrics, track, palette, font, scale, overlay, preview }: Theme
             wordIndex={wordIndex}
             palette={palette}
             reduce={reduce}
+            seek={seekLine(i)}
           />
         ))}
         {lyrics.synced && <TypingSlot lyrics={lyrics} lineIndex={lineIndex} sides={sides} palette={palette} />}

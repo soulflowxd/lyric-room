@@ -3,17 +3,20 @@ import { ArtIntro } from './components/ArtIntro'
 import { EdgeGlow } from './components/EdgeGlow'
 import { Gallery } from './components/Gallery'
 import { TopBar } from './components/TopBar'
+import { TransportBar } from './components/Transport'
 import { useArtPalette } from './lib/artColors'
 import { AudioProvider } from './lib/audio'
 import { ClockProvider } from './lib/clock'
+import { useTransport } from './lib/control'
 import { demoLyrics, SAMPLE_ID } from './lib/demo'
 import { desktop, overlayShortcut, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
 import { resolvePalette } from './lib/palette'
 import { usePlayer } from './lib/player'
 import { isSecondScreen, secondScreen } from './lib/screen'
+import { SeekLineProvider } from './lib/seekLine'
 import { useSettings } from './lib/settings'
-import { useSpotify } from './lib/spotify'
+import { isValidClientId, useSpotify } from './lib/spotify'
 import type { Palette, ThemeDef } from './lib/types'
 import { THEMES, themeById } from './themes'
 import { visualizerById } from './visualizers'
@@ -44,7 +47,7 @@ export default function App() {
   // The demo plays a real sample song; if its lyrics can't be fetched, fall back to the built-in one.
   const [sampleFailed, setSampleFailed] = useState(false)
   const spotify = useSpotify()
-  const { state, getPosition, hasPlayer } = usePlayer(settings.forceDemo, sampleFailed, spotify)
+  const { state, getPosition, hasPlayer, localControls } = usePlayer(settings.forceDemo, sampleFailed, spotify)
   // Spotify on another device: no audio reaches this PC, so visuals use the synthetic pulse.
   const remote = state.source === 'remote'
   const lyricsResult = useLyrics(state.track)
@@ -68,6 +71,16 @@ export default function App() {
   const offsetRef = useRef(offset)
   offsetRef.current = offset
   const getTime = useCallback(() => posRef.current() - offsetRef.current, [])
+  const getPos = useCallback(() => posRef.current(), [])
+
+  const transport = useTransport({ state, getPosition, localControls, spotifyStatus: spotify.status })
+  const transportRef = useRef(transport)
+  transportRef.current = transport
+  // Clicking a lyric line: its start is in lyric time, so add the song's timing offset back.
+  const seekLyric = useCallback((lyricMs: number) => transportRef.current.seekTo(lyricMs + offsetRef.current), [])
+  const reconnectSpotify = useCallback(() => {
+    if (isValidClientId(settings.spotifyClientId)) void spotify.connect(settings.spotifyClientId)
+  }, [settings.spotifyClientId, spotify])
 
   // Only capture system audio while a visualizer is showing in a visible window
   // (closing to the tray or minimizing stops capture).
@@ -128,8 +141,20 @@ export default function App() {
   // Keyboard shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.defaultPrevented) return
-      if (e.key === 'ArrowRight') cycleTheme(1)
+      const el = e.target instanceof HTMLElement ? e.target : null
+      if (e.defaultPrevented || el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const t = transportRef.current
+      if (e.key === ' ') {
+        // Space on a focused button already clicks it.
+        if (el?.closest('button, a, [role="button"], [role="slider"]') || e.repeat) return
+        e.preventDefault()
+        if (t.canToggle) t.toggle()
+      } else if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+        e.preventDefault()
+        // Held keys would only run into the command rate limit.
+        if (t.canSeek && !e.repeat) t.seekBy(e.key === 'ArrowRight' ? 5000 : -5000)
+      } else if (e.key === 'ArrowRight') cycleTheme(1)
       else if (e.key === 'ArrowLeft') cycleTheme(-1)
       else if (e.key === '[') setOffset(offsetRef.current - 100)
       else if (e.key === ']') setOffset(offsetRef.current + 100)
@@ -199,6 +224,7 @@ export default function App() {
 
   return (
     <ClockProvider value={getTime}>
+      <SeekLineProvider value={transport.canSeek && !overlay ? seekLyric : null}>
       <AudioProvider playing={state.playing} enabled={viz !== null && !remote}>
         <main
           className="fixed inset-0 overflow-hidden"
@@ -293,8 +319,17 @@ export default function App() {
             </div>
           )}
 
+          {!overlay && !touring && (
+            <TransportBar
+              t={transport}
+              getPosition={getPos}
+              visible={active}
+              onReconnect={!isSecondScreen && spotify.available ? reconnectSpotify : undefined}
+            />
+          )}
+
           {!overlay && !touring && state.mode === 'demo' && active && (
-            <div className="glass fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 rounded-full py-2 pr-2 pl-4 text-sm text-white">
+            <div className="glass fixed bottom-24 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 rounded-full py-2 pr-2 pl-4 text-sm text-white">
               <span>{hasPlayer ? 'Showing the demo track' : 'Play something in Spotify — this is a demo until then'}</span>
               {hasPlayer && (
                 <button className="press rounded-full bg-white/15 px-4 py-1 hover:bg-white/25" onClick={() => update({ forceDemo: false })}>
@@ -311,6 +346,7 @@ export default function App() {
           )}
         </main>
       </AudioProvider>
+      </SeekLineProvider>
     </ClockProvider>
   )
 }

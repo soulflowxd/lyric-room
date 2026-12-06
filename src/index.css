@@ -44,6 +44,25 @@ body,
   }
 }
 
+/* Lyric lines you can click to jump the song there (see lib/seekLine.ts). Inline styles
+   on a theme's element win over these, so a theme's own background/radius stays. */
+[data-seek] {
+  cursor: pointer;
+  pointer-events: auto;
+  border-radius: 0.25em;
+  transition: background-color 150ms ease-out;
+}
+[data-seek]:hover {
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+[data-seek]:focus-visible {
+  outline: 2px solid color-mix(in srgb, currentColor 60%, transparent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-seek] { transition: none; }
+}
+
 /* Style library dialog: fade + scale from 0.97 (never from 0). */
 @keyframes dialog-in {
   from { opacity: 0; scale: 0.97; }

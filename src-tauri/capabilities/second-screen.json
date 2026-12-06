@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "second-screen",
-  "description": "Second lyrics window (label screen-2): listen to backend events, drag/maximize itself, read playback, audio capture (reference-counted per window) and close itself. No Spotify sign-in, overlay or window management.",
+  "description": "Second lyrics window (label screen-2): listen to backend events, drag/maximize itself, read and control playback, audio capture (reference-counted per window) and close itself. No Spotify sign-in, overlay or window management.",
   "windows": [
     "screen-2"
   ],
@@ -12,6 +12,7 @@
     "allow-get-now-playing",
     "allow-set-audio-capture",
     "allow-spotify-snapshot",
+    "allow-player-control",
     "allow-close-second-screen"
   ]
 }

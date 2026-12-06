@@ -1,5 +1,6 @@
 import { motion, useReducedMotion } from 'motion/react'
 import { progress, useLyricCursor, useNow } from '../lib/clock'
+import { useSeekLine } from '../lib/seekLine'
 import type { Line, Palette, ThemeDef, ThemeProps } from '../lib/types'
 
 type Row = { kind: 'comment'; text: string } | { kind: 'blank' } | { kind: 'lyric'; line: Line; index: number }
@@ -75,6 +76,7 @@ function CurrentRow({ line, palette }: { line: Line; palette: Palette }) {
 function Terminal({ lyrics, track, palette, font, scale, overlay, preview }: ThemeProps) {
   const { lineIndex } = useLyricCursor(lyrics)
   const synced = lyrics.synced
+  const seekLine = useSeekLine(lyrics, preview)
 
   const header: Row[] = [
     { kind: 'comment', text: track ? `// ${track.title} — ${track.artist}` : '// waiting for music' },
@@ -150,6 +152,7 @@ function Terminal({ lyrics, track, palette, font, scale, overlay, preview }: The
             return (
               <div
                 key={row.kind === 'lyric' ? `l${row.index}` : `h${i}`}
+                {...seekLine(row.kind === 'lyric' ? row.index : -1)}
                 style={{
                   display: 'flex',
                   gap: '2.4cqw',

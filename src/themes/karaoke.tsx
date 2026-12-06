@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef } from 'react'
 import { useClock, useLyricCursor, useNow } from '../lib/clock'
+import { useSeekLine } from '../lib/seekLine'
 import type { Line, Palette, ThemeDef, ThemeProps } from '../lib/types'
 
 const STROKE = '0.07em'
@@ -164,6 +165,7 @@ function Karaoke({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
   const reduce = !!useReducedMotion()
   const still = reduce || !!preview
   const transparent = palette.bg === 'transparent'
+  const seekLine = useSeekLine(lyrics, preview)
 
   const line = lyrics.lines[lineIndex]
   const nextIndex = lyrics.lines.findIndex((l, i) => i > lineIndex && !l.gap)
@@ -211,6 +213,7 @@ function Karaoke({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.div
             key={lineIndex}
+            {...seekLine(lineIndex)}
             initial={still ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: '1cqh' }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0 }}
@@ -220,6 +223,7 @@ function Karaoke({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
           </motion.div>
         </AnimatePresence>
         <div
+          {...seekLine(nextIndex)}
           style={{
             fontSize: `calc(${size} * 0.66)`,
             color: palette.secondary,

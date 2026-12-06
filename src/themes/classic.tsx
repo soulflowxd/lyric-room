@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { progress, useLyricCursor, useNow } from '../lib/clock'
+import { useSeekLine } from '../lib/seekLine'
 import type { Line, Palette, ThemeDef, ThemeProps } from '../lib/types'
 
 function Dots({ color, still }: { color: string; still: boolean }) {
@@ -53,6 +54,7 @@ function Sheet({ lyrics, track, palette, font, scale, preview, overlay }: ThemeP
   const boxRef = useRef<HTMLDivElement>(null)
   const lineRefs = useRef<(HTMLDivElement | null)[]>([])
   const [offset, setOffset] = useState(0)
+  const seekLine = useSeekLine(lyrics, preview)
 
   // Keep the current line about 40% of the way down.
   useLayoutEffect(() => {
@@ -110,6 +112,7 @@ function Sheet({ lyrics, track, palette, font, scale, preview, overlay }: ThemeP
               return (
                 <div
                   key={i}
+                  {...seekLine(i)}
                   ref={(el) => {
                     lineRefs.current[i] = el
                   }}

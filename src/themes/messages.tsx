@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useClock, useLyricCursor, useNow } from '../lib/clock'
 import { chatSides as computeSides, rng, songSeed, type Side } from '../lib/chat'
+import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
 import type { Line, Lyrics, Palette, ThemeDef, ThemeProps } from '../lib/types'
 
 /**
@@ -302,6 +303,7 @@ function Bubble({
   isNew,
   preview,
   reduce,
+  seek,
 }: {
   e: Entry
   palette: Palette
@@ -310,6 +312,7 @@ function Bubble({
   isNew: boolean
   preview: boolean
   reduce: boolean
+  seek: SeekLineProps
 }) {
   const sent = e.side === 1
   const sentBg = palette.highlight
@@ -372,6 +375,7 @@ function Bubble({
 
   return (
     <motion.div
+      {...seek}
       layout={preview ? false : 'position'}
       initial={enter}
       animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -496,6 +500,7 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
   const { show: typing, next } = useTypingVisible(lyrics, lineIndex)
   const transparent = palette.bg === 'transparent'
   const listRef = useRef<HTMLDivElement>(null)
+  const seekLine = useSeekLine(lyrics, preview)
 
   const upto = lyrics.synced ? lineIndex : lyrics.lines.length - 1
   const entries: Entry[] = []
@@ -581,6 +586,7 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
                 isNew={lyrics.synced && e.i === lineIndex}
                 preview={preview}
                 reduce={reduce}
+                seek={seekLine(e.i)}
               />
               {k === lastSent && receipt && <Receipt label={receipt.label} time={receipt.time} palette={palette} />}
             </div>

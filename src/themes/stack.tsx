@@ -3,6 +3,7 @@ import { PopEmoji } from '../components/PopEmoji'
 import { useLyricCursor } from '../lib/clock'
 import { lineEmoji } from '../lib/emoji'
 import { Fit, fitSize } from '../lib/fitText'
+import { useSeekLine } from '../lib/seekLine'
 import type { ThemeDef, ThemeProps, Word } from '../lib/types'
 
 const lower = (w: string) => w.toLowerCase()
@@ -30,7 +31,9 @@ function Stack({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
   const reduce = useReducedMotion()
   const transparent = palette.bg === 'transparent'
   const line = lyrics.lines[lineIndex]
-  const prev = lyrics.lines.slice(0, Math.max(0, lineIndex)).reverse().find((l) => !l.gap)
+  const prevIndex = lyrics.lines.findLastIndex((l, i) => i < lineIndex && !l.gap)
+  const prev = lyrics.lines[prevIndex]
+  const seekLine = useSeekLine(lyrics, preview)
 
   // Strong soft shadow so it reads over any visualizer.
   const shadow = transparent
@@ -134,6 +137,7 @@ function Stack({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
     body = (
       <motion.div
         key={`line-${lineIndex}`}
+        {...seekLine(lineIndex)}
         exit={reduce ? { opacity: 0 } : { opacity: 0, y: -16, transition: { duration: 0.18 } }}
         style={{ display: 'grid', fontSize: size, lineHeight: 1, letterSpacing: '-0.03em' }}
       >
@@ -189,6 +193,7 @@ function Stack({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
         above={
           preview ? undefined : (
             <div
+              {...seekLine(prevIndex)}
               style={{
                 minHeight: `${2.4 * scale}cqw`,
                 marginBottom: '3cqh',

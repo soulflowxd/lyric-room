@@ -1,6 +1,7 @@
 import { useReducedMotion } from 'motion/react'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLyricCursor } from '../lib/clock'
+import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
 import type { Line, Lyrics, Palette, ThemeDef, ThemeProps, Track } from '../lib/types'
 
 /**
@@ -388,6 +389,7 @@ function Header({ track, palette, size, preview }: { track: Track | null; palett
 
 function Flap({ lyrics, track, palette, font, scale, preview = false, overlay: overlayProp }: ThemeProps) {
   const { lineIndex, wordIndex } = useLyricCursor(lyrics)
+  const seekLine = useSeekLine(lyrics, preview)
   const reduce = !!useReducedMotion()
   const overlay = !!overlayProp || palette.bg === 'transparent'
   const [areaRef, { w: W, h: H }] = useSize<HTMLDivElement>()
@@ -420,8 +422,10 @@ function Flap({ lyrics, track, palette, font, scale, preview = false, overlay: o
       {boardRows.map((row, r) => {
         const b = row ? bl[row.block] : null
         const live = b && b.kind !== 'past'
+        // Earlier lines seek on click; a wrapped line's continuation rows skip the Tab order.
+        const seek: SeekLineProps = b?.kind === 'past' ? seekLine(b.key, !!row?.first) : {}
         return (
-          <div key={r} style={{ display: 'flex', alignItems: 'center', gap: g.gap }}>
+          <div key={r} {...seek} style={{ display: 'flex', alignItems: 'center', gap: g.gap }}>
             {g.gutter > 0 && (
               <div
                 style={{

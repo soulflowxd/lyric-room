@@ -6,6 +6,9 @@ import type { RemotePlaying, SpotifyRemote } from './spotify'
 import { fromSample, readClock, retarget, type SyncClock } from './syncClock'
 import type { Track } from './types'
 
+/** Which transport controls this computer's player accepts (from media.rs). */
+export type LocalControls = { playPause: boolean; next: boolean; previous: boolean; seek: boolean }
+
 /** Shape emitted by the Rust media-session reader (src-tauri/src/media.rs). */
 type NowPlaying = {
   sourceApp: string
@@ -17,6 +20,7 @@ type NowPlaying = {
   positionMs: number
   updatedAtMs: number
   playing: boolean
+  controls: LocalControls
 }
 type Art = { key: string; dataUrl: string }
 
@@ -61,15 +65,63 @@ export const useActiveSource = (): Source => useSyncExternalStore(subscribeSourc
 /** How long a new choice of source must hold before we switch, so one odd sample doesn't flicker the view. */
 const SWITCH_GRACE_MS = 1500
 
-/** When the main window started the demo song (Unix ms), so the second screen shows the same line. */
-const DEMO_EPOCH_KEY = 'lyricroom.demoEpoch'
+/**
+ * The demo song's clock: when it (virtually) started, or where it's paused. Shared with the
+ * second screen through localStorage, so both windows show the same line and either one
+ * can pause or seek it (the `storage` event tells the other window).
+ */
+type DemoClock = { epoch: number; pausedAt: number | null }
+const DEMO_CLOCK_KEY = 'lyricroom.demoClock'
 
-function initialDemoEpoch(): number {
-  if (isSecondScreen) {
-    const v = Number(localStorage.getItem(DEMO_EPOCH_KEY))
-    if (Number.isFinite(v) && v > 0 && v <= Date.now()) return v
+function readDemoClock(): DemoClock | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(DEMO_CLOCK_KEY) ?? 'null') as Partial<DemoClock> | null
+    const epoch = Number(v?.epoch)
+    const pausedAt = v?.pausedAt == null ? null : Number(v.pausedAt)
+    if (!Number.isFinite(epoch) || epoch <= 0 || epoch > Date.now()) return null
+    if (pausedAt !== null && !(Number.isFinite(pausedAt) && pausedAt >= 0)) return null
+    return { epoch, pausedAt }
+  } catch {
+    return null
   }
-  return Date.now()
+}
+
+// The main window starts the demo from the top; the second screen joins wherever it is.
+let demoClock: DemoClock = (isSecondScreen && readDemoClock()) || { epoch: Date.now(), pausedAt: null }
+const demoListeners = new Set<() => void>()
+function setDemoClock(next: DemoClock, persist = true) {
+  demoClock = next
+  if (persist) localStorage.setItem(DEMO_CLOCK_KEY, JSON.stringify(next))
+  demoListeners.forEach((l) => l())
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== DEMO_CLOCK_KEY) return
+    const next = readDemoClock()
+    if (next) setDemoClock(next, false)
+  })
+}
+const subscribeDemo = (l: () => void) => {
+  demoListeners.add(l)
+  return () => demoListeners.delete(l)
+}
+
+const mod = (a: number, n: number) => ((a % n) + n) % n
+const demoPosition = (durationMs: number) =>
+  mod(demoClock.pausedAt ?? Date.now() - demoClock.epoch, durationMs)
+
+/** Play/pause and seek for the demo song (it loops; there is no next track). */
+export const demoControls = {
+  toggle(durationMs: number) {
+    const now = Date.now()
+    if (demoClock.pausedAt === null) setDemoClock({ ...demoClock, pausedAt: demoPosition(durationMs) })
+    else setDemoClock({ epoch: now - demoClock.pausedAt, pausedAt: null })
+  },
+  seek(ms: number, durationMs: number) {
+    const pos = Math.max(0, Math.min(durationMs - 1, Math.round(ms)))
+    if (demoClock.pausedAt === null) setDemoClock({ epoch: Date.now() - pos, pausedAt: null })
+    else setDemoClock({ ...demoClock, pausedAt: pos })
+  },
 }
 
 const keyOf = (np: { title: string; artist: string }) => `${np.title}\u001f${np.artist}`
@@ -117,10 +169,12 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
   const [now, setNow] = useState<NowPlaying | null>(null)
   const [art, setArt] = useState<Art | null>(null)
   const clock = useRef<ClockBase>(fromSample({ positionMs: 0, updatedAtMs: Date.now(), playing: true }, Date.now()))
-  const [demoStart] = useState(initialDemoEpoch)
+  const demoPaused = useSyncExternalStore(subscribeDemo, () => demoClock.pausedAt !== null)
   useEffect(() => {
-    if (!isSecondScreen) localStorage.setItem(DEMO_EPOCH_KEY, String(demoStart))
-  }, [demoStart])
+    if (isSecondScreen) return
+    setDemoClock(demoClock)
+    localStorage.removeItem('lyricroom.demoEpoch') // replaced by DEMO_CLOCK_KEY in v0.4
+  }, [])
   /** Last sample folded into `clock`, so the base is only recomputed when a new sample arrives. */
   const sampleRef = useRef<NowPlaying | RemotePlaying | null>(null)
 
@@ -212,7 +266,7 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
       device: null,
     }
   } else {
-    state = { mode: 'demo', source: 'demo', track: demo, playing: true, sourceApp: null, isSpotify: false, device: null }
+    state = { mode: 'demo', source: 'demo', track: demo, playing: !demoPaused, sourceApp: null, isSpotify: false, device: null }
   }
 
   /**
@@ -228,7 +282,13 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
           if (c.source === 'remote') p = Math.max(0, p - getRemoteSyncMs())
           return sample.durationMs > 0 ? Math.min(p, sample.durationMs) : p
         }
-      : () => (Date.now() - demoStart) % demo.durationMs
+      : () => demoPosition(demo.durationMs)
 
-  return { state, getPosition, hasPlayer: now !== null || remoteNow !== null }
+  return {
+    state,
+    getPosition,
+    hasPlayer: now !== null || remoteNow !== null,
+    /** Controls this computer's player accepts, when it's the source. */
+    localControls: source === 'local' && now ? (now.controls ?? null) : null,
+  }
 }

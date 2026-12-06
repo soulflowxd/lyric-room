@@ -2,6 +2,7 @@ import { clsx } from 'clsx'
 import { Check, Play } from 'lucide-react'
 import { useMemo } from 'react'
 import { ClockProvider } from '../lib/clock'
+import { SeekLineProvider } from '../lib/seekLine'
 import type { Lyrics, Palette, ThemeDef, Track, VisualizerDef } from '../lib/types'
 import { THEMES } from '../themes'
 import { VISUALIZERS } from '../visualizers'
@@ -113,7 +114,10 @@ export function Gallery(p: Props) {
                 onClick={() => p.onTheme(t.id)}
               >
                 <div className="absolute inset-0" style={{ background: pal.bg === 'transparent' ? '#101014' : pal.bg }}>
-                  <t.Component lyrics={p.lyrics} track={p.track} palette={pal} font={p.fontFor(t)} scale={1} preview />
+                  {/* Thumbnails sit inside a button: their lines must never seek. */}
+                  <SeekLineProvider value={null}>
+                    <t.Component lyrics={p.lyrics} track={p.track} palette={pal} font={p.fontFor(t)} scale={1} preview />
+                  </SeekLineProvider>
                 </div>
               </Tile>
             )

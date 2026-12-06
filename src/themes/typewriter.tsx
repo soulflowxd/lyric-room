@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { useReducedMotion } from 'motion/react'
 import { Bell } from 'lucide-react'
 import { progress, useLyricCursor, useNow } from '../lib/clock'
+import { useSeekLine } from '../lib/seekLine'
 import type { Line, Lyrics, ThemeDef, ThemeProps, Track } from '../lib/types'
 
 /**
@@ -496,6 +497,7 @@ function Sheet({
   const t = useNow(synced && !preview)
   const { rows, lineRows, firstLyric } = model
   const animate = !preview && !reduce
+  const seekLine = useSeekLine(lyrics, preview)
 
   // Which row is under the type guide, and how much of it is typed.
   let cur = Math.min(firstLyric, rows.length - 1)
@@ -574,7 +576,7 @@ function Sheet({
         {visibleRows.map((r, k) => {
           const i = from + k
           return (
-            <div key={r.key} style={{ position: 'absolute', left: g.marginX, top: topMargin + i * g.rowH, height: g.rowH }}>
+            <div key={r.key} {...seekLine(r.line, r.offset === 0)} style={{ position: 'absolute', left: g.marginX, top: topMargin + i * g.rowH, height: g.rowH }}>
               <TypedRow
                 text={r.text}
                 visible={rowVisible(r, i)}

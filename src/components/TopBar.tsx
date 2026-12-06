@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
+import { RECONNECT_TEXT } from '../lib/control'
 import { credentialStoreName, desktop, overlayShortcut } from '../lib/desktop'
 import { monitorLabel, secondScreen, useSecondScreen } from '../lib/screen'
 import { useActiveSource } from '../lib/player'
@@ -342,8 +343,23 @@ function DevicesPanel({
         <span className="min-w-0 truncate">{statusText}</span>
       </div>
       {status.error && <p className="pt-1 text-xs text-red-300">{status.error}</p>}
+      {status.connected && !status.canControl && (
+        <p className="pt-2 text-xs text-amber-200">{RECONNECT_TEXT}: your sign-in is from an older version.</p>
+      )}
+      {status.connected && status.needsPremium && (
+        <p className="pt-2 text-xs text-amber-200">Controlling playback on other devices needs Spotify Premium.</p>
+      )}
 
       <div className="flex gap-2 pt-4">
+        {status.connected && !status.canControl && valid && (
+          <button
+            type="button"
+            className="press rounded-lg bg-white px-4 py-2 text-sm font-medium text-black outline-none hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/60"
+            onClick={() => spotify.connect(clientId)}
+          >
+            Reconnect
+          </button>
+        )}
         {status.connected ? (
           <button
             type="button"

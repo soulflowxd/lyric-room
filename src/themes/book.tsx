@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useReducedMotion } from 'motion/react'
 import { useLyricCursor } from '../lib/clock'
+import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
 import type { Lyrics, ThemeDef, ThemeProps } from '../lib/types'
 
 /**
@@ -28,7 +29,7 @@ const TURN_EASE = 'cubic-bezier(0.45, 0.05, 0.2, 1)'
 
 // ---------- text model ----------
 
-type Word = { id: number; text: string }
+type Word = { id: number; text: string; line: number }
 type Para = { words: Word[]; first: boolean; afterGap: boolean }
 type Model = {
   paras: Para[]
@@ -66,7 +67,7 @@ function buildModel(lyrics: Lyrics): Model {
       cur = { words: [], first: paras.length === 0, afterGap: sawGap }
       sawGap = false
     }
-    for (const t of texts) cur.words.push({ id: id++, text: t })
+    for (const t of texts) cur.words.push({ id: id++, text: t, line: li })
     if (++linesInPara >= 4) close()
   })
   close()
@@ -179,7 +180,20 @@ function edgeShadow(side: Side, depth: number): string {
 // ---------- flow + page ----------
 
 /** The whole song as one multi-column flow; `col` picks which page-sized column is shown. */
-const Flow = memo(function Flow({ model, g, col }: { model: Model; g: Geo; col: number }) {
+const Flow = memo(function Flow({
+  model,
+  g,
+  col,
+  seek,
+  pageOf,
+}: {
+  model: Model
+  g: Geo
+  col: number
+  seek?: (line: number, tabStop?: boolean) => SeekLineProps
+  /** Page of each word id: only words on this page (and only a line's first word) are tab stops. */
+  pageOf?: number[]
+}) {
   return (
     <div
       lang="en"
@@ -211,7 +225,7 @@ const Flow = memo(function Flow({ model, g, col }: { model: Model; g: Geo; col: 
             if (p.first && wi === 0 && w.text.length) {
               return (
                 <span key={w.id}>
-                  <span className="bk-w bk-sc" data-w={w.id}>
+                  <span className="bk-w bk-sc" data-w={w.id} {...seek?.(w.line, (pageOf?.[w.id] ?? col) === col)}>
                     <span className="bk-drop" aria-hidden>
                       {w.text[0]}
                     </span>
@@ -223,7 +237,11 @@ const Flow = memo(function Flow({ model, g, col }: { model: Model; g: Geo; col: 
             }
             return (
               <span key={w.id}>
-                <span className={p.first && wi < 3 ? 'bk-w bk-sc' : 'bk-w'} data-w={w.id}>
+                <span
+                  className={p.first && wi < 3 ? 'bk-w bk-sc' : 'bk-w'}
+                  data-w={w.id}
+                  {...seek?.(w.line, p.words[wi - 1]?.line !== w.line && (pageOf?.[w.id] ?? col) === col)}
+                >
                   {w.text}
                 </span>
                 {space}
@@ -245,6 +263,8 @@ const Page = memo(function Page({
   title,
   artist,
   edges,
+  seek,
+  pageOf,
 }: {
   /** -1 = blank leaf back. */
   index: number
@@ -255,6 +275,8 @@ const Page = memo(function Page({
   title: string
   artist: string
   edges: boolean
+  seek: (line: number, tabStop?: boolean) => SeekLineProps
+  pageOf?: number[]
 }) {
   const blank = index < 0 || index >= count
   const left = side === 'left' ? g.mOuter : g.mInner
@@ -295,7 +317,7 @@ const Page = memo(function Page({
             </div>
           )}
           <div style={{ position: 'absolute', top: g.mTop, left, width: g.textW, height: g.textH, overflow: 'hidden' }}>
-            <Flow model={model} g={g} col={index} />
+            <Flow model={model} g={g} col={index} seek={seek} pageOf={pageOf} />
           </div>
           <div
             style={{
@@ -344,6 +366,7 @@ function Book({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
   const { lineIndex, wordIndex } = useLyricCursor(lyrics)
   const reduce = useReducedMotion()
   const overlay = palette.bg === 'transparent'
+  const seekLine = useSeekLine(lyrics, preview)
   const wrapRef = useRef<HTMLDivElement>(null)
   const bookRef = useRef<HTMLDivElement>(null)
   const measureRef = useRef<HTMLDivElement>(null)
@@ -505,7 +528,7 @@ function Book({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
   let book: React.ReactNode = null
   if (g) {
     const n = single ? 1 : 2
-    const pageProps = { g, model, count, title, artist }
+    const pageProps = { g, model, count, title, artist, seek: seekLine, pageOf: pag?.pageOf }
     const slot = (x: number, child: React.ReactNode, key: string) => (
       <div key={key} style={{ position: 'absolute', top: 0, left: x, width: g.pageW, height: g.pageH }}>
         {child}

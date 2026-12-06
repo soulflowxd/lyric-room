@@ -8,6 +8,7 @@
 //!   token is kept in memory only. Tokens are never logged or sent to the webview.
 //! - Only accounts.spotify.com, api.spotify.com and Spotify's image CDN are contacted.
 
+use crate::control::{self, Action, Command, Pending};
 use crate::media::{self, Art};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,9 @@ use tokio::sync::{oneshot, Notify};
 
 pub const REDIRECT_PORT: u16 = 43821;
 pub const REDIRECT_URI: &str = "http://127.0.0.1:43821/callback";
-const SCOPES: &str = "user-read-currently-playing user-read-playback-state";
+const SCOPES: &str = "user-read-currently-playing user-read-playback-state user-modify-playback-state";
+/// Needed for play/pause, skip and seek. Sessions from before v0.4 don't have it.
+const CONTROL_SCOPE: &str = "user-modify-playback-state";
 const AUTH_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const API: &str = "https://api.spotify.com/v1";
@@ -65,6 +68,10 @@ pub struct Status {
     pub user: Option<String>,
     pub device: Option<String>,
     pub error: Option<String>,
+    /// The sign-in includes permission to control playback (`user-modify-playback-state`).
+    pub can_control: bool,
+    /// A playback command was refused because the account isn't Premium.
+    pub needs_premium: bool,
 }
 
 #[derive(Serialize)]
@@ -81,6 +88,9 @@ pub struct Snapshot {
 struct Stored {
     client_id: String,
     refresh_token: String,
+    /// Scopes Spotify granted (space-separated), from the latest token response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
 }
 
 struct Access {
@@ -98,6 +108,10 @@ struct Inner {
     login_cancel: Option<oneshot::Sender<()>>,
     /// Bumped on connect/disconnect so results of in-flight requests from an old session are dropped.
     generation: u64,
+    /// After a playback command: hold back polls that still show the old state.
+    pending: Option<Pending>,
+    /// After a playback command: the next accepted sample resets the sync estimator.
+    force_snap: bool,
 }
 
 #[derive(Default)]
@@ -381,6 +395,11 @@ pub fn spotify_disconnect(app: AppHandle) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // Validation helpers
 
+/// True if the space-separated scope list contains `want`.
+fn has_scope(scope: Option<&str>, want: &str) -> bool {
+    scope.is_some_and(|s| s.split_whitespace().any(|x| x == want))
+}
+
 fn valid_client_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
@@ -557,6 +576,7 @@ struct TokenErrorBody {
 struct Tokens {
     access: Access,
     refresh: Option<String>,
+    scope: Option<String>,
 }
 
 async fn token_request(form: &[(&str, &str)]) -> Result<Tokens, ApiError> {
@@ -587,8 +607,8 @@ async fn token_request(form: &[(&str, &str)]) -> Result<Tokens, ApiError> {
     if !t.token_type.eq_ignore_ascii_case("bearer") || !valid_token(&t.access_token) {
         return Err(ApiError::Other("Unexpected reply from Spotify.".into()));
     }
-    if let Some(scope) = &t.scope {
-        if !scope.split(' ').any(|s| s == "user-read-currently-playing") {
+    if t.scope.is_some() {
+        if !has_scope(t.scope.as_deref(), "user-read-currently-playing") {
             return Err(ApiError::Other("Spotify didn't grant permission to read what's playing.".into()));
         }
     }
@@ -598,7 +618,11 @@ async fn token_request(form: &[(&str, &str)]) -> Result<Tokens, ApiError> {
         None => None,
     };
     let secs = t.expires_in.clamp(60, 86_400) as u64;
-    Ok(Tokens { access: Access { token: t.access_token, expires: Instant::now() + Duration::from_secs(secs) }, refresh })
+    // Only scope-like text: lowercase letters, '-' and spaces.
+    let scope = t
+        .scope
+        .map(|s| s.chars().filter(|c| c.is_ascii_lowercase() || *c == '-' || *c == ' ').take(1024).collect::<String>());
+    Ok(Tokens { access: Access { token: t.access_token, expires: Instant::now() + Duration::from_secs(secs) }, refresh, scope })
 }
 
 /// GET a Web API path. `Ok(None)` = 204 No Content.
@@ -838,7 +862,8 @@ async fn login(app: &AppHandle, client_id: &str, cancel: oneshot::Receiver<()>) 
     .await
     .map_err(|e| e.message())?;
     let refresh = tokens.refresh.ok_or("Spotify didn't return a refresh token.")?;
-    let stored = Stored { client_id: client_id.to_string(), refresh_token: refresh };
+    let can_control = has_scope(tokens.scope.as_deref(), CONTROL_SCOPE);
+    let stored = Stored { client_id: client_id.to_string(), refresh_token: refresh, scope: tokens.scope.clone() };
     let user = fetch_user(&tokens.access.token).await;
 
     let st = app.state::<SpotifyState>();
@@ -856,7 +881,9 @@ async fn login(app: &AppHandle, client_id: &str, cancel: oneshot::Receiver<()>) 
         g.now = None;
         g.art = None;
         // `connecting` is cleared by spotify_connect once this returns.
-        g.status = Status { connected: true, connecting: true, user, device: None, error: None };
+        g.pending = None;
+        g.force_snap = false;
+        g.status = Status { connected: true, connecting: true, user, device: None, error: None, can_control, needs_premium: false };
     }
     st.wake.notify_one();
     Ok(())
@@ -981,6 +1008,194 @@ async fn respond(sock: &mut TcpStream, status: &str, message: &str) {
 }
 
 // ---------------------------------------------------------------------------
+// Playback control (needs `user-modify-playback-state` and Spotify Premium)
+
+const RECONNECT_MSG: &str = "Reconnect to allow playback control.";
+const PREMIUM_MSG: &str = "Controlling playback on other devices needs Spotify Premium.";
+const NO_DEVICE_MSG: &str = "No active Spotify device. Start playing on your phone first.";
+
+#[derive(Debug, PartialEq)]
+enum CommandError {
+    Unauthorized,
+    PremiumRequired,
+    MissingScope,
+    NoActiveDevice,
+    Forbidden,
+    RateLimited,
+    Other(String),
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: Option<ErrorObj>,
+}
+
+#[derive(Deserialize)]
+struct ErrorObj {
+    message: Option<String>,
+    reason: Option<String>,
+}
+
+/// Maps a failed player command (status + JSON body) to what the UI should say.
+fn command_error(status: u16, body: &[u8]) -> CommandError {
+    let err = serde_json::from_slice::<ErrorBody>(body).ok().and_then(|b| b.error);
+    let reason = err.as_ref().and_then(|e| e.reason.clone()).unwrap_or_default();
+    let message = err.and_then(|e| e.message).unwrap_or_default().to_ascii_lowercase();
+    match status {
+        401 => CommandError::Unauthorized,
+        403 if reason == "PREMIUM_REQUIRED" || message.contains("premium") => CommandError::PremiumRequired,
+        403 if message.contains("scope") => CommandError::MissingScope,
+        403 => CommandError::Forbidden,
+        404 => CommandError::NoActiveDevice,
+        429 => CommandError::RateLimited,
+        s => CommandError::Other(format!("Spotify couldn't do that ({s}).")),
+    }
+}
+
+async fn api_command(method: reqwest::Method, path: &str, token: &str) -> Result<(), CommandError> {
+    let resp = client()
+        .request(method, format!("{API}{path}"))
+        .bearer_auth(token)
+        // Spotify rejects body-less PUT/POST without an explicit length.
+        .header(reqwest::header::CONTENT_LENGTH, "0")
+        .send()
+        .await
+        .map_err(|_| CommandError::Other("Couldn't reach Spotify.".into()))?;
+    let status = resp.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let body = body_limited(resp, 16 * 1024).await.unwrap_or_default();
+    Err(command_error(status, &body))
+}
+
+/// Web API request for a command: (method, path). `playing` picks pause or play for a toggle.
+fn command_request(cmd: Command, playing: bool) -> (reqwest::Method, String) {
+    use reqwest::Method;
+    match cmd {
+        Command::Toggle if playing => (Method::PUT, "/me/player/pause".into()),
+        Command::Toggle => (Method::PUT, "/me/player/play".into()),
+        Command::Next => (Method::POST, "/me/player/next".into()),
+        Command::Previous => (Method::POST, "/me/player/previous".into()),
+        Command::Seek(ms) => (Method::PUT, format!("/me/player/seek?position_ms={ms}")),
+    }
+}
+
+/// Play/pause, next, previous or seek on the device Spotify is playing on.
+pub async fn control(app: &AppHandle, action: Action, position_ms: Option<u64>) -> Result<(), String> {
+    let (before, has_session, can_control) = {
+        let st = app.state::<SpotifyState>();
+        let g = st.inner.lock().unwrap();
+        (g.now.clone(), g.session.is_some(), g.status.can_control)
+    };
+    if !has_session {
+        return Err("Connect Spotify first.".into());
+    }
+    if !can_control {
+        return Err(RECONNECT_MSG.into());
+    }
+    let cmd = control::validate(action, position_ms, before.as_ref().map_or(0, |n| n.duration_ms))?;
+    let (method, path) = command_request(cmd, before.as_ref().is_some_and(|n| n.playing));
+
+    let mut retried = false;
+    let mut generation;
+    loop {
+        let (token, g) = ensure_token(app).await.map_err(|e| e.message())?;
+        generation = g;
+        match api_command(method.clone(), &path, &token).await {
+            Ok(()) => break,
+            Err(CommandError::Unauthorized) if !retried => {
+                // Expired early: refresh once and retry.
+                app.state::<SpotifyState>().inner.lock().unwrap().access = None;
+                retried = true;
+            }
+            Err(e) => {
+                let st = app.state::<SpotifyState>();
+                let status_changed = {
+                    let mut g = st.inner.lock().unwrap();
+                    match e {
+                        // A reply from a session the user has since replaced says nothing about this one.
+                        _ if g.generation != generation => false,
+                        CommandError::PremiumRequired if !g.status.needs_premium => {
+                            g.status.needs_premium = true;
+                            true
+                        }
+                        CommandError::MissingScope if g.status.can_control => {
+                            g.status.can_control = false;
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if status_changed {
+                    emit_status(app);
+                }
+                return Err(match e {
+                    CommandError::PremiumRequired => PREMIUM_MSG.into(),
+                    CommandError::MissingScope => RECONNECT_MSG.into(),
+                    CommandError::NoActiveDevice => NO_DEVICE_MSG.into(),
+                    CommandError::Unauthorized => ApiError::Unauthorized.message(),
+                    CommandError::Forbidden => ApiError::Forbidden.message(),
+                    CommandError::RateLimited => ApiError::RateLimited(Duration::ZERO).message(),
+                    CommandError::Other(m) => m,
+                });
+            }
+        }
+    }
+    after_command(app, generation, before, cmd);
+    Ok(())
+}
+
+/// Shows the expected result at once, then polls soon to confirm it.
+fn after_command(app: &AppHandle, generation: u64, before: Option<RemotePlaying>, cmd: Command) {
+    let st = app.state::<SpotifyState>();
+    let predicted = {
+        let mut g = st.inner.lock().unwrap();
+        if g.generation != generation {
+            return;
+        }
+        g.force_snap = true;
+        if g.status.needs_premium {
+            g.status.needs_premium = false;
+        }
+        let now = now_ms();
+        let predicted = before.and_then(|mut n| {
+            let pos_now = if n.playing { n.position_ms + (now - n.updated_at_ms).max(0) } else { n.position_ms };
+            let (pending, pos) = match cmd {
+                Command::Toggle => (Pending::new(Some(!n.playing), None, !n.playing, now), pos_now),
+                Command::Seek(ms) => {
+                    let ms = if n.duration_ms > 0 { (ms as i64).min(n.duration_ms) } else { ms as i64 };
+                    (Pending::new(None, Some(ms), n.playing, now), ms)
+                }
+                // The next track isn't known yet: just poll soon.
+                Command::Next | Command::Previous => return None,
+            };
+            if cmd == Command::Toggle {
+                n.playing = !n.playing;
+            }
+            n.position_ms = pos.max(0);
+            n.updated_at_ms = now;
+            // A known jump: the UI moves straight there.
+            n.sync_epoch += 1;
+            g.pending = Some(pending);
+            g.now = Some(n.clone());
+            Some(n)
+        });
+        predicted
+    };
+    if let Some(n) = predicted {
+        let _ = app.emit("remote-playing", Some(n));
+    }
+    emit_status(app);
+    // Give the device a moment to act on the command before asking what it's doing.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app.state::<SpotifyState>().wake.notify_one();
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Polling
 
 /// Returns a valid access token, refreshing it when it's about to expire.
@@ -1004,29 +1219,38 @@ async fn ensure_token(app: &AppHandle) -> Result<(String, u64), ApiError> {
     .await?;
     let token = tokens.access.token.clone();
     let st = app.state::<SpotifyState>();
-    let rotated = {
+    let status_changed = {
         let mut g = st.inner.lock().unwrap();
         if g.generation != generation {
             return Err(ApiError::Other("Session changed.".into()));
         }
         g.access = Some(tokens.access);
-        match (tokens.refresh, g.session.as_mut()) {
+        let mut status_changed = false;
+        if let Some(scope) = &tokens.scope {
+            let can = has_scope(Some(scope), CONTROL_SCOPE);
+            status_changed = g.status.can_control != can;
+            g.status.can_control = can;
+        }
+        if let Some(s) = g.session.as_mut() {
+            let mut save = false;
             // Spotify may rotate the refresh token; persist the new one.
-            (Some(r), Some(s)) if r != s.refresh_token => {
+            if let Some(r) = tokens.refresh.filter(|r| *r != s.refresh_token) {
                 s.refresh_token = r;
-                // Save while holding the lock so a concurrent Disconnect can't be undone.
-                if keyring_save(s).is_err() {
-                    log::warn!("could not persist rotated Spotify refresh token");
-                }
-                None::<Stored>
+                save = true;
             }
-            _ => None,
+            if tokens.scope.is_some() && tokens.scope != s.scope {
+                s.scope = tokens.scope;
+                save = true;
+            }
+            // Save while holding the lock so a concurrent Disconnect can't be undone.
+            if save && keyring_save(s).is_err() {
+                log::warn!("could not persist the refreshed Spotify session");
+            }
         }
+        status_changed
     };
-    if let Some(s) = rotated {
-        if keyring_save(&s).is_err() {
-            log::warn!("could not persist rotated Spotify refresh token");
-        }
+    if status_changed {
+        emit_status(app);
     }
     Ok((token, generation))
 }
@@ -1197,6 +1421,26 @@ async fn tick(app: &AppHandle, p: &mut Poller) -> Option<Duration> {
     // `updated_at_ms` and `position_ms` are filled in from the estimator just before emitting.
     let mut next = cp.and_then(|cp| to_remote(cp, 0, previous.as_ref().and_then(|n| n.device.clone())));
 
+    // Right after a playback command Spotify may still report the old state: wait for it
+    // to catch up rather than bouncing the lyrics back.
+    let force_snap = {
+        let st = app.state::<SpotifyState>();
+        let mut g = st.inner.lock().unwrap();
+        if let Some(pending) = g.pending {
+            let met = next.as_ref().is_some_and(|n| pending.met(n.playing, n.position_ms, now_ms()));
+            if !met && !pending.expired(Instant::now()) {
+                return Some(QUICK_POLL);
+            }
+            g.pending = None;
+        }
+        std::mem::take(&mut g.force_snap)
+    };
+    if force_snap {
+        // A known jump: start the estimate over and refine it quickly.
+        p.sync.reset();
+        p.quick_granted = None;
+    }
+
     // Progress was sampled somewhere during the request; the midpoint is the best estimate,
     // and the round trip says how uncertain that is.
     let rtt = headers_at.saturating_duration_since(sent);
@@ -1275,6 +1519,10 @@ async fn tick(app: &AppHandle, p: &mut Poller) -> Option<Duration> {
             remaining_ms = Some(n.duration_ms - n.position_ms);
         }
     }
+    // A playback command landed during the awaits above: keep its predicted state.
+    if app.state::<SpotifyState>().inner.lock().unwrap().pending.is_some() {
+        return Some(QUICK_POLL);
+    }
     set_now(app, generation, next);
 
     if let Some((key, url)) = art_job {
@@ -1316,6 +1564,7 @@ pub fn spawn(app: AppHandle) {
         if let Some(stored) = tauri::async_runtime::spawn_blocking(keyring_load).await.ok().flatten() {
             let st = app.state::<SpotifyState>();
             let mut g = st.inner.lock().unwrap();
+            g.status.can_control = has_scope(stored.scope.as_deref(), CONTROL_SCOPE);
             g.session = Some(stored);
             g.status.connected = true;
         }
@@ -1361,6 +1610,51 @@ mod tests {
         assert!(check_callback(&ok, "other").is_err());
         let denied = reqwest::Url::parse("http://127.0.0.1/callback?error=access_denied&state=xyz").unwrap();
         assert!(check_callback(&denied, "xyz").is_err());
+    }
+
+    #[test]
+    fn scope_parsing() {
+        assert!(has_scope(Some("user-read-currently-playing user-modify-playback-state"), CONTROL_SCOPE));
+        assert!(has_scope(Some("  user-modify-playback-state  "), CONTROL_SCOPE));
+        assert!(!has_scope(Some("user-read-currently-playing user-read-playback-state"), CONTROL_SCOPE));
+        assert!(!has_scope(Some("user-modify-playback-statex"), CONTROL_SCOPE));
+        assert!(!has_scope(Some(""), CONTROL_SCOPE));
+        assert!(!has_scope(None, CONTROL_SCOPE));
+        assert!(SCOPES.split(' ').any(|s| s == CONTROL_SCOPE), "sign-in asks for control");
+    }
+
+    #[test]
+    fn stored_session_without_scope_still_loads() {
+        let old: Stored = serde_json::from_str(r#"{"client_id":"a","refresh_token":"b"}"#).unwrap();
+        assert!(old.scope.is_none());
+        assert!(!has_scope(old.scope.as_deref(), CONTROL_SCOPE), "old sessions must reconnect");
+        let new = Stored { scope: Some(SCOPES.into()), ..old };
+        let back: Stored = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert!(has_scope(back.scope.as_deref(), CONTROL_SCOPE));
+    }
+
+    #[test]
+    fn maps_command_errors() {
+        let premium = br#"{"error":{"status":403,"message":"Player command failed: Premium required","reason":"PREMIUM_REQUIRED"}}"#;
+        assert_eq!(command_error(403, premium), CommandError::PremiumRequired);
+        let scope = br#"{"error":{"status":403,"message":"Insufficient client scope"}}"#;
+        assert_eq!(command_error(403, scope), CommandError::MissingScope);
+        let device = br#"{"error":{"status":404,"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}"#;
+        assert_eq!(command_error(404, device), CommandError::NoActiveDevice);
+        assert_eq!(command_error(403, b"not json"), CommandError::Forbidden);
+        assert_eq!(command_error(401, b""), CommandError::Unauthorized);
+        assert_eq!(command_error(429, b""), CommandError::RateLimited);
+        assert!(matches!(command_error(502, b""), CommandError::Other(_)));
+    }
+
+    #[test]
+    fn command_requests() {
+        use reqwest::Method;
+        assert_eq!(command_request(Command::Toggle, true), (Method::PUT, "/me/player/pause".into()));
+        assert_eq!(command_request(Command::Toggle, false), (Method::PUT, "/me/player/play".into()));
+        assert_eq!(command_request(Command::Next, true), (Method::POST, "/me/player/next".into()));
+        assert_eq!(command_request(Command::Previous, true), (Method::POST, "/me/player/previous".into()));
+        assert_eq!(command_request(Command::Seek(61_234), true), (Method::PUT, "/me/player/seek?position_ms=61234".into()));
     }
 
     #[test]
