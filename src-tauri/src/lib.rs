@@ -37,6 +37,8 @@ fn enter_overlay(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
         win.set_size(*mon.size())?;
     }
     win.set_always_on_top(true)?;
+    // macOS has no taskbar entry to hide; don't let an unsupported call abort overlay mode there.
+    #[cfg(not(target_os = "macos"))]
     win.set_skip_taskbar(true)?;
     win.set_shadow(false)?;
     win.show()?;
@@ -114,9 +116,19 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Overlay toggle: Cmd+Shift+L on macOS, Ctrl+Shift+L elsewhere.
+#[cfg(target_os = "macos")]
+const OVERLAY_MODS: Modifiers = Modifiers::SUPER.union(Modifiers::SHIFT);
+#[cfg(not(target_os = "macos"))]
+const OVERLAY_MODS: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
+#[cfg(target_os = "macos")]
+const OVERLAY_KEYS: &str = "Cmd+Shift+L";
+#[cfg(not(target_os = "macos"))]
+const OVERLAY_KEYS: &str = "Ctrl+Shift+L";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let overlay_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyL);
+    let overlay_shortcut = Shortcut::new(Some(OVERLAY_MODS), Code::KeyL);
 
     tauri::Builder::default()
         // Must be the first plugin: a second launch hands over to the running copy and exits.
@@ -176,12 +188,12 @@ pub fn run() {
             }
 
             if let Err(e) = app.global_shortcut().register(overlay_shortcut) {
-                log::warn!("could not register Ctrl+Shift+L: {e}");
+                log::warn!("could not register {OVERLAY_KEYS}: {e}");
             }
 
             let show = MenuItem::with_id(app, "show", "Show Lyric Room", true, None::<&str>)?;
-            let overlay =
-                CheckMenuItem::with_id(app, "overlay", "Overlay on desktop (Ctrl+Shift+L)", true, false, None::<&str>)?;
+            let overlay_label = format!("Overlay on desktop ({OVERLAY_KEYS})");
+            let overlay = CheckMenuItem::with_id(app, "overlay", overlay_label, true, false, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &overlay, &quit])?;
             *app.state::<OverlayState>().check.lock().unwrap() = Some(overlay);
@@ -213,6 +225,14 @@ pub fn run() {
             spotify::spawn(app.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Lyric Room");
+        .build(tauri::generate_context!())
+        .expect("error while building Lyric Room")
+        .run(|_app, _event| {
+            // Clicking the Dock icon brings back a window that was closed to the menu bar.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                let _ = apply_overlay(_app, false);
+                show_main(_app);
+            }
+        });
 }

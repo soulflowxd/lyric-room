@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+    # TEMPORARY: lets the workflow run from the mac-support branch before it exists on main
+    # (workflow_dispatch only works for workflows on the default branch). Remove after merging.
+    branches: [mac-support]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (universal)
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            tauri-args: --target universal-apple-darwin
+          - name: Windows (x64)
+            os: windows-latest
+            rust-targets: ''
+            tauri-args: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.os }}
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build app
+        run: bunx tauri build ${{ matrix.tauri-args }}
+
+      # After the build: compiling the app needs the built frontend in dist/.
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Collect installers
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          mkdir -p out
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            src=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -n1)
+            cp "$src" "out/Lyric-Room_${ver}_universal.dmg"
+          else
+            src=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n1)
+            cp "$src" "out/Lyric-Room_${ver}_x64-setup.exe"
+          fi
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lyric-room-${{ runner.os }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Upload to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Both jobs may get here at once; if create loses the race, the release exists anyway.
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes || gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" out/* --clobber
