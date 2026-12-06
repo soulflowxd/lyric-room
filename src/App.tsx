@@ -1,0 +1,301 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArtIntro } from './components/ArtIntro'
+import { EdgeGlow } from './components/EdgeGlow'
+import { Gallery } from './components/Gallery'
+import { TopBar } from './components/TopBar'
+import { useArtPalette } from './lib/artColors'
+import { AudioProvider } from './lib/audio'
+import { ClockProvider } from './lib/clock'
+import { demoLyrics, SAMPLE_ID } from './lib/demo'
+import { desktop, useOverlay } from './lib/desktop'
+import { useLyrics, type LyricsResult } from './lib/lyrics'
+import { resolvePalette } from './lib/palette'
+import { usePlayer } from './lib/player'
+import { useSettings } from './lib/settings'
+import { useSpotify } from './lib/spotify'
+import type { Palette, ThemeDef } from './lib/types'
+import { THEMES, themeById } from './themes'
+import { visualizerById } from './visualizers'
+
+const IDLE_MS = 2500
+/** How long each style shows during "Preview all styles". */
+const TOUR_MS = 7000
+
+function statusMessage(r: LyricsResult): string | null {
+  switch (r.status) {
+    case 'loading':
+      return 'Finding lyrics…'
+    case 'instrumental':
+      return 'Instrumental'
+    case 'missing':
+      return 'No synced lyrics for this one yet'
+    case 'error':
+      return "Couldn't reach the lyrics service"
+    default:
+      return null
+  }
+}
+
+export default function App() {
+  const [settings, update] = useSettings()
+  const overlay = useOverlay()
+  // The demo plays a real sample song; if its lyrics can't be fetched, fall back to the built-in one.
+  const [sampleFailed, setSampleFailed] = useState(false)
+  const spotify = useSpotify()
+  const { state, getPosition, hasPlayer } = usePlayer(settings.forceDemo, sampleFailed, spotify)
+  // Spotify on another device: no audio reaches this PC, so visuals use the synthetic pulse.
+  const remote = state.source === 'remote'
+  const lyricsResult = useLyrics(state.track)
+  useEffect(() => {
+    if (state.track.id === SAMPLE_ID && (lyricsResult.status === 'missing' || lyricsResult.status === 'error')) setSampleFailed(true)
+  }, [state.track.id, lyricsResult.status])
+  // Previewing: the automatic tour. It doesn't change the saved choice.
+  const [tourIndex, setTourIndex] = useState<number | null>(null)
+  const [galleryOpen, setGalleryOpen] = useState(false)
+  const touring = tourIndex !== null
+  const theme = touring
+    ? THEMES[tourIndex % THEMES.length]
+    : themeById(settings.themeId)
+  const viz = visualizerById(settings.visualizer)
+  const artPalette = useArtPalette(settings.matchArt ? state.track.artUrl : null)
+  const offset = settings.offsets[state.track.id] ?? 0
+
+  // Stable clock: themes subscribe once and always read the latest position/offset.
+  const posRef = useRef(getPosition)
+  posRef.current = getPosition
+  const offsetRef = useRef(offset)
+  offsetRef.current = offset
+  const getTime = useCallback(() => posRef.current() - offsetRef.current, [])
+
+  // Only capture system audio while a visualizer is showing in a visible window
+  // (closing to the tray or minimizing stops capture).
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState === 'visible')
+  useEffect(() => {
+    const on = () => setPageVisible(document.visibilityState === 'visible')
+    document.addEventListener('visibilitychange', on)
+    return () => document.removeEventListener('visibilitychange', on)
+  }, [])
+  useEffect(() => {
+    desktop.setAudioCapture((viz !== null || settings.glow !== 'off') && (pageVisible || overlay) && !remote).catch(console.error)
+  }, [viz, settings.glow, pageVisible, overlay, remote])
+
+  // Tour: advance every TOUR_MS.
+  useEffect(() => {
+    if (!touring) return
+    const t = setTimeout(() => setTourIndex((i) => (i === null ? null : (i + 1) % THEMES.length)), TOUR_MS)
+    return () => clearTimeout(t)
+  }, [touring, tourIndex])
+  const startTour = useCallback(() => {
+    setGalleryOpen(false)
+    setTourIndex(0)
+  }, [])
+
+  const paletteFor = useCallback(
+    (t: ThemeDef) => resolvePalette(t, settings, artPalette, overlay),
+    [settings, artPalette, overlay],
+  )
+  const basePalette = useMemo(() => paletteFor(theme), [paletteFor, theme])
+  // With a visualizer behind it, the theme must not paint its own background.
+  const themePalette: Palette = viz ? { ...basePalette, bg: 'transparent' } : basePalette
+  const fontFor = useCallback((t: ThemeDef) => settings.font ?? t.font, [settings.font])
+
+  const cycleTheme = useCallback(
+    (dir: 1 | -1) => {
+      if (touring) {
+        setTourIndex((i) => ((i ?? 0) + dir + THEMES.length) % THEMES.length)
+        return
+      }
+      const i = THEMES.findIndex((t) => t.id === theme.id)
+      update({ themeId: THEMES[(i + dir + THEMES.length) % THEMES.length].id })
+    },
+    [theme.id, update, touring],
+  )
+  const setOffset = useCallback(
+    (ms: number) => {
+      const clamped = Math.max(-5000, Math.min(5000, Math.round(ms / 100) * 100))
+      update((s) => {
+        const offsets = { ...s.offsets }
+        if (clamped === 0) delete offsets[state.track.id]
+        else offsets[state.track.id] = clamped
+        return { offsets }
+      })
+    },
+    [state.track.id, update],
+  )
+
+  // Keyboard shortcuts.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.defaultPrevented) return
+      if (e.key === 'ArrowRight') cycleTheme(1)
+      else if (e.key === 'ArrowLeft') cycleTheme(-1)
+      else if (e.key === '[') setOffset(offsetRef.current - 100)
+      else if (e.key === ']') setOffset(offsetRef.current + 100)
+      else if (e.key === 'Escape') setTourIndex(null)
+      else if (e.key === 'Enter' && touring) {
+        update({ themeId: theme.id })
+        setTourIndex(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [cycleTheme, setOffset, touring, theme.id, update])
+
+  // Auto-hide chrome when the mouse is idle (unless a panel is open).
+  const [active, setActive] = useState(true)
+  useEffect(() => {
+    let timer = 0
+    const wake = () => {
+      setActive(true)
+      clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        if (!document.querySelector('[data-radix-popper-content-wrapper]')) setActive(false)
+      }, IDLE_MS)
+    }
+    wake()
+    window.addEventListener('pointermove', wake)
+    window.addEventListener('keydown', wake)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('pointermove', wake)
+      window.removeEventListener('keydown', wake)
+    }
+  }, [])
+
+  // Brief hint when entering overlay (the window is click-through, so it can't be clicked away).
+  const [overlayHint, setOverlayHint] = useState(false)
+  useEffect(() => {
+    if (!overlay) return
+    setOverlayHint(true)
+    const t = setTimeout(() => setOverlayHint(false), 3500)
+    return () => clearTimeout(t)
+  }, [overlay])
+
+  const lyrics = lyricsResult.status === 'ok' ? lyricsResult.lyrics : null
+  const message = statusMessage(lyricsResult)
+  const font = fontFor(theme)
+
+  const status =
+    state.mode === 'demo'
+      ? { tone: 'demo' as const, text: hasPlayer ? 'Demo track (forced)' : 'No player detected — showing the demo track' }
+      : state.source === 'remote'
+        ? {
+            tone: 'live' as const,
+            text: `${state.playing ? 'Following' : 'Paused:'} Spotify on ${state.device ?? 'another device'}`,
+          }
+        : state.isSpotify
+        ? { tone: 'live' as const, text: state.playing ? 'Following Spotify' : 'Spotify paused' }
+        : { tone: 'other' as const, text: `Following ${state.sourceApp ?? 'media player'}` }
+
+  return (
+    <ClockProvider value={getTime}>
+      <AudioProvider playing={state.playing} enabled={viz !== null && !remote}>
+        <main
+          className="fixed inset-0 overflow-hidden"
+          style={{ background: overlay ? 'transparent' : viz ? basePalette.bg : themePalette.bg }}
+        >
+          {viz && <viz.Component palette={basePalette} overlay={overlay} />}
+
+          {lyrics ? (
+            <theme.Component
+              key={theme.id + state.track.id}
+              lyrics={lyrics}
+              track={state.track}
+              palette={themePalette}
+              font={font}
+              scale={settings.scale}
+              overlay={overlay}
+            />
+          ) : (
+            <div className="absolute inset-0 grid place-items-center p-8 text-center" style={{ fontFamily: font }}>
+              <div>
+                <div className="text-[clamp(24px,5vw,64px)] font-bold" style={{ color: basePalette.text }}>
+                  {state.track.title}
+                </div>
+                <div className="pt-2 text-[clamp(14px,2vw,22px)]" style={{ color: basePalette.secondary }}>
+                  {state.track.artist}
+                  {message ? ` · ${message}` : ''}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {settings.artIntro && !touring && <ArtIntro track={state.track} overlay={overlay} />}
+
+          {settings.glow !== 'off' && <EdgeGlow palette={basePalette} rainbow={settings.glow === 'rainbow'} />}
+
+          {!overlay && (
+            <TopBar
+              galleryOpen={galleryOpen}
+              onGalleryOpen={setGalleryOpen}
+              visible={active}
+              title={state.track.title}
+              subtitle={`${state.track.artist}${lyrics && !lyrics.synced ? ' · lyrics not time-synced' : ''}`}
+              status={status}
+              themeName={theme.name}
+              onPrevTheme={() => cycleTheme(-1)}
+              onNextTheme={() => cycleTheme(1)}
+              settings={settings}
+              update={update}
+              palette={basePalette}
+              offset={offset}
+              onOffset={setOffset}
+              spotify={spotify}
+              gallery={
+                <Gallery
+                  lyrics={lyrics ?? demoLyrics}
+                  track={state.track}
+                  paletteFor={paletteFor}
+                  vizPalette={basePalette}
+                  fontFor={fontFor}
+                  themeId={settings.themeId}
+                  visualizerId={viz?.id ?? null}
+                  onTheme={(id) => update({ themeId: id })}
+                  onVisualizer={(id) => update({ visualizer: id })}
+                  onTour={startTour}
+                />
+              }
+            />
+          )}
+
+          {touring && !overlay && (
+            <div className="glass fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full py-2 pr-2 pl-4 text-sm text-white">
+              <span className="tabular-nums">
+                Previewing <b>{theme.name}</b> · {(tourIndex % THEMES.length) + 1}/{THEMES.length}
+              </span>
+              <button
+                className="press rounded-full bg-white px-4 py-1 font-medium text-black hover:bg-white/90"
+                onClick={() => {
+                  update({ themeId: theme.id })
+                  setTourIndex(null)
+                }}
+              >
+                Use this
+              </button>
+              <button className="press rounded-full bg-white/15 px-4 py-1 hover:bg-white/25" onClick={() => setTourIndex(null)}>
+                Stop
+              </button>
+            </div>
+          )}
+
+          {!overlay && !touring && state.mode === 'demo' && active && (
+            <div className="glass fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 rounded-full py-2 pr-2 pl-4 text-sm text-white">
+              <span>{hasPlayer ? 'Showing the demo track' : 'Play something in Spotify — this is a demo until then'}</span>
+              {hasPlayer && (
+                <button className="press rounded-full bg-white/15 px-4 py-1 hover:bg-white/25" onClick={() => update({ forceDemo: false })}>
+                  Back to Spotify
+                </button>
+              )}
+            </div>
+          )}
+
+          {overlay && overlayHint && (
+            <div className="glass fixed bottom-8 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 text-sm text-white">
+              Overlay on · press Ctrl+Shift+L or use the tray icon to exit
+            </div>
+          )}
+        </main>
+      </AudioProvider>
+    </ClockProvider>
+  )
+}

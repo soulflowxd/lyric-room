@@ -1,0 +1,48 @@
+import type { ThemeDef } from '../lib/types'
+import ball from './ball'
+import branches from './branches'
+import classic from './classic'
+import drift from './drift'
+import echo from './echo'
+import jets from './jets'
+import karaoke from './karaoke'
+import lens from './lens'
+import messages from './messages'
+import notifications from './notifications'
+import pop from './pop'
+import sphere from './sphere'
+import spotlight from './spotlight'
+import stack from './stack'
+import stars from './stars'
+import terminal from './terminal'
+import thread from './thread'
+import vinyl from './vinyl'
+import wall from './wall'
+import book from './book'
+import web from './web'
+
+export const THEMES: ThemeDef[] = [
+  classic,
+  stack,
+  pop,
+  echo,
+  lens,
+  wall,
+  book,
+  drift,
+  terminal,
+  stars,
+  messages,
+  thread,
+  notifications,
+  branches,
+  web,
+  vinyl,
+  karaoke,
+  ball,
+  sphere,
+  spotlight,
+  jets,
+]
+
+export const themeById = (id: string) => THEMES.find((t) => t.id === id) ?? THEMES[0]

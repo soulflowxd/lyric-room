@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-snapshot"
+description = "Enables the spotify_snapshot command without any pre-configured scope."
+commands.allow = ["spotify_snapshot"]
+
+[[permission]]
+identifier = "deny-spotify-snapshot"
+description = "Denies the spotify_snapshot command without any pre-configured scope."
+commands.deny = ["spotify_snapshot"]

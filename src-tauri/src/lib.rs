@@ -1,0 +1,193 @@
+mod audio;
+mod media;
+mod spotify;
+
+use std::sync::Mutex;
+use tauri::{
+    menu::{CheckMenuItem, Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Wry,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+/// Window position, size and maximized flag saved before entering overlay mode.
+type SavedGeometry = (PhysicalPosition<i32>, PhysicalSize<u32>, bool);
+
+#[derive(Default)]
+struct OverlayState {
+    on: Mutex<bool>,
+    /// Window geometry (position, size, was-maximized) to restore when leaving overlay mode.
+    saved: Mutex<Option<SavedGeometry>>,
+    check: Mutex<Option<CheckMenuItem<Wry>>>,
+}
+
+fn enter_overlay(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
+    // A minimized window reports (-32000, -32000); restore first so we save a real position.
+    if win.is_minimized()? {
+        win.unminimize()?;
+    }
+    let maximized = win.is_maximized()?;
+    if maximized {
+        win.unmaximize()?;
+    }
+    let saved = (win.outer_position()?, win.outer_size()?, maximized);
+    if let Some(mon) = win.current_monitor()? {
+        win.set_position(*mon.position())?;
+        win.set_size(*mon.size())?;
+    }
+    win.set_always_on_top(true)?;
+    win.set_skip_taskbar(true)?;
+    win.set_shadow(false)?;
+    win.show()?;
+    // Click-through goes last: if anything above failed, the window stays clickable.
+    win.set_ignore_cursor_events(true)?;
+    Ok(saved)
+}
+
+/// Best effort: each step is attempted even if an earlier one fails, so we never strand the user.
+fn leave_overlay(win: &tauri::WebviewWindow, saved: Option<SavedGeometry>) {
+    let _ = win.set_ignore_cursor_events(false);
+    let _ = win.set_always_on_top(false);
+    let _ = win.set_skip_taskbar(false);
+    let _ = win.set_shadow(true);
+    if let Some((pos, size, maximized)) = saved {
+        let _ = win.set_position(pos);
+        let _ = win.set_size(size);
+        if maximized {
+            let _ = win.maximize();
+        }
+    }
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+fn apply_overlay(app: &AppHandle, on: bool) -> tauri::Result<()> {
+    let Some(win) = app.get_webview_window("main") else { return Ok(()) };
+    let st = app.state::<OverlayState>();
+    if *st.on.lock().unwrap() == on {
+        return Ok(());
+    }
+    if on {
+        match enter_overlay(&win) {
+            Ok(saved) => *st.saved.lock().unwrap() = Some(saved),
+            Err(e) => {
+                // Roll back to a normal, clickable window.
+                leave_overlay(&win, None);
+                return Err(e);
+            }
+        }
+    } else {
+        let saved = st.saved.lock().unwrap().take();
+        leave_overlay(&win, saved);
+    }
+    *st.on.lock().unwrap() = on;
+    if let Some(check) = st.check.lock().unwrap().as_ref() {
+        let _ = check.set_checked(on);
+    }
+    app.emit("overlay-changed", on)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_overlay(app: AppHandle, on: bool) -> Result<(), String> {
+    apply_overlay(&app, on).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_overlay(state: tauri::State<'_, OverlayState>) -> bool {
+    *state.on.lock().unwrap()
+}
+
+fn toggle_overlay(app: &AppHandle) {
+    let on = *app.state::<OverlayState>().on.lock().unwrap();
+    if let Err(e) = apply_overlay(app, !on) {
+        log::warn!("overlay toggle failed: {e}");
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let overlay_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyL);
+
+    tauri::Builder::default()
+        // Used from Rust only (to open the Spotify sign-in page); no opener permissions are granted to the webview.
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, sc, ev| {
+                    if sc == &overlay_shortcut && ev.state() == ShortcutState::Pressed {
+                        toggle_overlay(app);
+                    }
+                })
+                .build(),
+        )
+        .manage(media::MediaState::default())
+        .manage(OverlayState::default())
+        .manage(audio::AudioState::default())
+        .manage(spotify::SpotifyState::default())
+        .invoke_handler(tauri::generate_handler![
+            media::get_now_playing,
+            set_overlay,
+            get_overlay,
+            audio::set_audio_capture,
+            spotify::spotify_snapshot,
+            spotify::spotify_connect,
+            spotify::spotify_cancel_connect,
+            spotify::spotify_disconnect
+        ])
+        .setup(move |app| {
+            if cfg!(debug_assertions) {
+                app.handle().plugin(
+                    tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build(),
+                )?;
+            }
+
+            if let Err(e) = app.global_shortcut().register(overlay_shortcut) {
+                log::warn!("could not register Ctrl+Shift+L: {e}");
+            }
+
+            let show = MenuItem::with_id(app, "show", "Show Lyric Room", true, None::<&str>)?;
+            let overlay =
+                CheckMenuItem::with_id(app, "overlay", "Overlay on desktop (Ctrl+Shift+L)", true, false, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &overlay, &quit])?;
+            *app.state::<OverlayState>().check.lock().unwrap() = Some(overlay);
+
+            TrayIconBuilder::with_id("tray")
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("Lyric Room")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, ev| match ev.id().as_ref() {
+                    "show" => {
+                        let _ = apply_overlay(app, false);
+                        show_main(app);
+                    }
+                    "overlay" => toggle_overlay(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            media::spawn(app.handle().clone());
+            let enabled = app.state::<audio::AudioState>().enabled.clone();
+            audio::spawn(app.handle().clone(), enabled);
+            spotify::spawn(app.handle().clone());
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Lyric Room");
+}

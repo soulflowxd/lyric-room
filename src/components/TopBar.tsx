@@ -1,0 +1,569 @@
+import * as Dialog from '@radix-ui/react-dialog'
+import * as Popover from '@radix-ui/react-popover'
+import * as Slider from '@radix-ui/react-slider'
+import * as Switch from '@radix-ui/react-switch'
+import * as Tooltip from '@radix-ui/react-tooltip'
+import { clsx } from 'clsx'
+import { AnimatePresence, motion } from 'motion/react'
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Copy,
+  LayoutGrid,
+  Maximize2,
+  Minus,
+  Palette as PaletteIcon,
+  PictureInPicture2,
+  Smartphone,
+  Type,
+  X,
+} from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { desktop } from '../lib/desktop'
+import { FONTS, type CustomColors, type Settings } from '../lib/settings'
+import { isValidClientId, SPOTIFY_REDIRECT_URI, type SpotifyRemote } from '../lib/spotify'
+import type { Palette } from '../lib/types'
+
+/** Spring for the pill ⇄ library morph: quick, with a touch of overshoot like the iPhone island. */
+const ISLAND_SPRING = { type: 'spring', stiffness: 380, damping: 32, mass: 0.9 } as const
+
+function IconButton({ label, onClick, children, danger }: { label: string; onClick?: () => void; children: ReactNode; danger?: boolean }) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          onClick={onClick}
+          className={clsx(
+            'press grid size-8 place-items-center rounded-lg text-white/80 outline-none',
+            'hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60',
+            danger && 'hover:bg-red-500/80',
+          )}
+        >
+          {children}
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content sideOffset={8} className="glass rounded-lg px-2 py-1 text-xs text-white">
+          {label}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  )
+}
+
+function Panel({
+  label,
+  icon,
+  children,
+  wide,
+  width = 'w-72',
+  open,
+  onOpenChange,
+}: {
+  label: string
+  icon: ReactNode
+  children: ReactNode
+  wide?: boolean
+  /** Tailwind width class for normal (non-wide) panels. */
+  width?: string
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+}) {
+  return (
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
+      <Tooltip.Root>
+        <Popover.Trigger asChild>
+          <Tooltip.Trigger asChild>
+            <button
+              type="button"
+              aria-label={label}
+              className="press grid size-8 place-items-center rounded-lg text-white/80 outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15"
+            >
+              {icon}
+            </button>
+          </Tooltip.Trigger>
+        </Popover.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content sideOffset={8} className="glass rounded-lg px-2 py-1 text-xs text-white">
+            {label}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+      <Popover.Portal>
+        <Popover.Content
+          sideOffset={8}
+          align="end"
+          collisionPadding={16}
+          className={clsx(
+            'glass z-50 rounded-2xl text-white outline-none transition-opacity duration-200',
+            wide ? 'w-[min(960px,calc(100vw-32px))]' : `${width} p-4`,
+          )}
+        >
+          {children}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
+
+const Label = ({ children }: { children: ReactNode }) => (
+  <div className="pb-2 text-xs font-medium tracking-wide text-white/50 uppercase">{children}</div>
+)
+
+function ColorRow({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="flex items-center justify-between gap-4 py-1 text-sm">
+      {label}
+      <input
+        type="color"
+        value={toHex(value)}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-16 cursor-pointer rounded-md border border-white/15 bg-transparent"
+      />
+    </label>
+  )
+}
+
+/** <input type=color> only accepts #rrggbb. */
+function toHex(color: string): string {
+  if (/^#[0-9a-f]{6}$/i.test(color)) return color
+  const ctx = document.createElement('canvas').getContext('2d')
+  if (!ctx) return '#ffffff'
+  ctx.fillStyle = color
+  const v = ctx.fillStyle
+  return /^#[0-9a-f]{6}$/i.test(v) ? v : '#ffffff'
+}
+
+type Props = {
+  visible: boolean
+  title: string
+  subtitle: string
+  status: { tone: 'live' | 'other' | 'demo'; text: string }
+  themeName: string
+  onPrevTheme: () => void
+  onNextTheme: () => void
+  settings: Settings
+  update: (p: Partial<Settings> | ((s: Settings) => Partial<Settings>)) => void
+  palette: Palette
+  offset: number
+  onOffset: (ms: number) => void
+  gallery: ReactNode
+  galleryOpen: boolean
+  onGalleryOpen: (open: boolean) => void
+  spotify: SpotifyRemote
+}
+
+/** Copies text and briefly confirms. */
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(t)
+  }, [copied])
+  return (
+    <button
+      type="button"
+      aria-label={copied ? 'Copied' : label}
+      onClick={() =>
+        navigator.clipboard
+          ?.writeText(text)
+          .then(() => setCopied(true))
+          .catch(() => setCopied(false))
+      }
+      className="press grid size-8 shrink-0 place-items-center rounded-lg text-white/70 outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60"
+    >
+      {copied ? <Check className="size-4 text-emerald-400" /> : <Copy className="size-4" />}
+    </button>
+  )
+}
+
+/** "Phone & other devices": sign in to the Spotify Web API to follow playback on another device. */
+function DevicesPanel({
+  spotify,
+  clientId,
+  onClientId,
+}: {
+  spotify: SpotifyRemote
+  clientId: string
+  onClientId: (v: string) => void
+}) {
+  const { status, available } = spotify
+  const [touched, setTouched] = useState(false)
+  const valid = isValidClientId(clientId)
+  const showInvalid = touched && clientId.trim() !== '' && !valid
+  const statusText = !available
+    ? 'Available in the desktop app'
+    : status.connecting
+      ? 'Waiting for you to sign in in the browser…'
+      : !status.connected
+        ? 'Not connected'
+        : status.device && spotify.now
+          ? `Playing on ${status.device}`
+          : `Connected${status.user ? ` as ${status.user}` : ''}`
+  return (
+    <>
+      <Label>Phone & other devices</Label>
+      <p className="pb-4 text-xs text-white/60">
+        Show lyrics when Spotify plays on your phone or another device, using your own Spotify developer app.
+      </p>
+      <ol className="flex list-decimal flex-col gap-1 pb-4 pl-4 text-xs text-white/70">
+        <li>
+          Create an app at <span className="text-white">developer.spotify.com/dashboard</span> (Web API).
+        </li>
+        <li>Add the redirect URI below to the app.</li>
+        <li>Paste the app's Client ID here and connect.</li>
+      </ol>
+
+      <div className="pb-1 text-xs text-white/50">Redirect URI</div>
+      <div className="mb-4 flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 py-1 pr-1 pl-2">
+        <code className="min-w-0 flex-1 font-mono text-xs break-all select-text">{SPOTIFY_REDIRECT_URI}</code>
+        <CopyButton text={SPOTIFY_REDIRECT_URI} label="Copy redirect URI" />
+      </div>
+
+      <label htmlFor="spotify-client-id" className="block pb-1 text-xs text-white/50">
+        Client ID
+      </label>
+      <input
+        id="spotify-client-id"
+        type="text"
+        inputMode="text"
+        autoComplete="off"
+        spellCheck={false}
+        maxLength={64}
+        placeholder="32 letters and digits"
+        value={clientId}
+        disabled={status.connected || status.connecting}
+        aria-invalid={showInvalid || undefined}
+        aria-describedby={showInvalid ? 'spotify-client-id-error' : undefined}
+        onChange={(e) => onClientId(e.target.value.trim())}
+        onBlur={() => setTouched(true)}
+        className={clsx(
+          'w-full rounded-lg border bg-white/5 px-2 py-1 font-mono text-xs text-white outline-none select-text placeholder:text-white/30',
+          'focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-50',
+          showInvalid ? 'border-red-400/60' : 'border-white/10',
+        )}
+      />
+      {showInvalid && (
+        <p id="spotify-client-id-error" className="pt-1 text-xs text-red-300">
+          A Client ID is 32 letters and digits.
+        </p>
+      )}
+
+      <div className="flex items-center gap-2 pt-4 text-sm" role="status" aria-live="polite">
+        <span
+          aria-hidden
+          className={clsx(
+            'size-2 shrink-0 rounded-full',
+            status.connected ? 'bg-emerald-400' : status.connecting ? 'bg-amber-300' : 'bg-white/30',
+          )}
+        />
+        <span className="min-w-0 truncate">{statusText}</span>
+      </div>
+      {status.error && <p className="pt-1 text-xs text-red-300">{status.error}</p>}
+
+      <div className="flex gap-2 pt-4">
+        {status.connected ? (
+          <button
+            type="button"
+            className="press rounded-lg bg-white/10 px-4 py-2 text-sm outline-none hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/60"
+            onClick={() => spotify.disconnect()}
+          >
+            Disconnect
+          </button>
+        ) : status.connecting ? (
+          <button
+            type="button"
+            className="press rounded-lg bg-white/10 px-4 py-2 text-sm outline-none hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/60"
+            onClick={() => spotify.cancel()}
+          >
+            Cancel
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!available || !valid}
+            className="press rounded-lg bg-white px-4 py-2 text-sm font-medium text-black outline-none hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-40"
+            onClick={() => spotify.connect(clientId)}
+          >
+            Connect
+          </button>
+        )}
+      </div>
+      <p className="pt-4 text-xs text-white/50">
+        Sign-in is stored in Windows Credential Manager. Only Spotify's own servers are contacted.
+      </p>
+    </>
+  )
+}
+
+export function TopBar(p: Props) {
+  const colors: CustomColors = p.settings.colors ?? {
+    text: p.palette.text,
+    highlight: p.palette.highlight,
+    secondary: p.palette.secondary,
+  }
+  return (
+    <Tooltip.Provider delayDuration={400}>
+      <header
+        data-tauri-drag-region
+        className={clsx(
+          'fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 px-2 transition-opacity duration-300',
+          'bg-gradient-to-b from-black/50 to-transparent',
+          p.visible ? 'opacity-100' : 'pointer-events-none opacity-0',
+        )}
+      >
+        {/* Now playing */}
+        <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2 pl-2">
+          <div data-tauri-drag-region className="min-w-0 text-sm leading-tight">
+            <div data-tauri-drag-region className="truncate font-medium text-white">
+              {p.title}
+            </div>
+            <div data-tauri-drag-region className="truncate text-xs text-white/60">
+              {p.subtitle}
+            </div>
+          </div>
+        </div>
+
+        {/* Theme switcher. Opening the library morphs this pill into the pop-up (shared layoutId),
+            like a Dynamic Island; while it's open an invisible copy holds the pill's place. */}
+        {p.galleryOpen ? (
+          <div aria-hidden className="invisible flex items-center gap-1 p-1">
+            <div className="size-8" />
+            <div className="min-w-24 px-2 py-1 text-sm font-medium">{p.themeName}</div>
+            <div className="size-8" />
+          </div>
+        ) : (
+          <motion.div
+            layoutId="style-island"
+            transition={ISLAND_SPRING}
+            style={{ borderRadius: 12 }}
+            className="flex items-center gap-1 bg-black/40 p-1 backdrop-blur-md"
+          >
+            <IconButton label="Previous style (←)" onClick={p.onPrevTheme}>
+              <ChevronLeft className="size-4" />
+            </IconButton>
+            <button
+              type="button"
+              aria-label={`Style: ${p.themeName}. Open the style library`}
+              aria-expanded={false}
+              onClick={() => p.onGalleryOpen(true)}
+              className="press min-w-24 rounded-lg px-2 py-1 text-center text-sm font-medium text-white outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
+            >
+              {p.themeName}
+            </button>
+            <IconButton label="Next style (→)" onClick={p.onNextTheme}>
+              <ChevronRight className="size-4" />
+            </IconButton>
+          </motion.div>
+        )}
+
+        <div className="flex flex-1 items-center justify-end gap-1">
+          {/* Style library pop-up: grows out of the style pill; click anywhere outside or Esc closes it. */}
+          <Dialog.Root open={p.galleryOpen} onOpenChange={p.onGalleryOpen}>
+            <IconButton label="Styles & visualizers" onClick={() => p.onGalleryOpen(true)}>
+              <LayoutGrid className="size-4" />
+            </IconButton>
+            <Dialog.Portal forceMount>
+              <AnimatePresence>
+                {p.galleryOpen && (
+                  <Dialog.Overlay forceMount asChild key="overlay">
+                    {/* Transparent click-catcher: no dimming, it's a pop-up, not a window. */}
+                    <motion.div className="fixed inset-0 z-50" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
+                  </Dialog.Overlay>
+                )}
+                {p.galleryOpen && (
+                  <Dialog.Content forceMount asChild aria-describedby={undefined} key="island">
+                    <motion.div
+                      layoutId="style-island"
+                      transition={ISLAND_SPRING}
+                      style={{ borderRadius: 24 }}
+                      className="fixed inset-x-0 top-2 z-50 mx-auto w-[min(1040px,calc(100vw-48px))] overflow-hidden bg-[rgba(16,16,20,0.82)] text-white shadow-[0_24px_80px_rgba(0,0,0,0.5)] outline-none backdrop-blur-xl"
+                    >
+                      <Dialog.Title className="sr-only">Style library</Dialog.Title>
+                      {/* Content fades in once the island has mostly grown, so it never looks stretched. */}
+                      <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1, transition: { delay: 0.12, duration: 0.2 } }}
+                        exit={{ opacity: 0, transition: { duration: 0.08 } }}
+                      >
+                        <Dialog.Close
+                          aria-label="Close"
+                          className="press absolute top-4 right-4 z-10 grid size-8 place-items-center rounded-lg text-white/70 outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60"
+                        >
+                          <X className="size-4" />
+                        </Dialog.Close>
+                        {p.gallery}
+                      </motion.div>
+                    </motion.div>
+                  </Dialog.Content>
+                )}
+              </AnimatePresence>
+            </Dialog.Portal>
+          </Dialog.Root>
+
+          <Panel label="Font & size" icon={<Type className="size-4" />}>
+            <Label>Font</Label>
+            <div role="radiogroup" className="flex flex-col gap-1 pb-4">
+              {FONTS.map((f) => {
+                const on = p.settings.font === f.value
+                return (
+                  <button
+                    key={f.label}
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => p.update({ font: f.value })}
+                    className={clsx(
+                      'press rounded-lg px-2 py-1 text-left text-sm outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60',
+                      on && 'bg-white/15',
+                    )}
+                    style={{ fontFamily: f.value ?? undefined }}
+                  >
+                    {f.label}
+                  </button>
+                )
+              })}
+            </div>
+            <Label>Size · {Math.round(p.settings.scale * 100)}%</Label>
+            <Slider.Root
+              className="relative flex h-6 touch-none items-center select-none"
+              min={0.6}
+              max={1.8}
+              step={0.05}
+              value={[p.settings.scale]}
+              onValueChange={([v]) => p.update({ scale: v })}
+              aria-label="Lyric size"
+            >
+              <Slider.Track className="relative h-1 grow rounded-full bg-white/20">
+                <Slider.Range className="absolute h-full rounded-full bg-white" />
+              </Slider.Track>
+              <Slider.Thumb className="block size-4 rounded-full bg-white shadow outline-none focus-visible:ring-2 focus-visible:ring-white/60" />
+            </Slider.Root>
+            <button
+              className="press mt-2 rounded-lg px-2 py-1 text-xs text-white/70 hover:bg-white/10"
+              onClick={() => p.update({ scale: 1 })}
+            >
+              Reset size
+            </button>
+          </Panel>
+
+          <Panel label="Colours" icon={<PaletteIcon className="size-4" />}>
+            <label className="flex items-center justify-between gap-4 pb-4 text-sm">
+              Match the album cover
+              <Switch.Root
+                checked={p.settings.matchArt}
+                onCheckedChange={(v) => p.update({ matchArt: v })}
+                className="relative h-6 w-10 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+              >
+                <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+              </Switch.Root>
+            </label>
+            <label className="flex items-center justify-between gap-4 pb-4 text-sm">
+              Show the cover when a song starts
+              <Switch.Root
+                checked={p.settings.artIntro}
+                onCheckedChange={(v) => p.update({ artIntro: v })}
+                className="relative h-6 w-10 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+              >
+                <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+              </Switch.Root>
+            </label>
+            <Label>Edge glow</Label>
+            <div role="radiogroup" aria-label="Edge glow" className="mb-4 grid grid-cols-3 gap-1 rounded-xl bg-white/5 p-1">
+              {(
+                [
+                  ['off', 'Off'],
+                  ['song', 'Song'],
+                  ['rainbow', 'Rainbow'],
+                ] as const
+              ).map(([v, label]) => (
+                <button
+                  key={v}
+                  role="radio"
+                  aria-checked={p.settings.glow === v}
+                  onClick={() => p.update({ glow: v })}
+                  className={clsx(
+                    'press rounded-lg px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-white/60',
+                    p.settings.glow === v ? 'bg-white text-black' : 'text-white/80 hover:bg-white/10',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <Label>Lyric colours</Label>
+            <ColorRow label="Text" value={colors.text} onChange={(v) => p.update({ colors: { ...colors, text: v } })} />
+            <ColorRow
+              label="Highlight"
+              value={colors.highlight}
+              onChange={(v) => p.update({ colors: { ...colors, highlight: v } })}
+            />
+            <ColorRow
+              label="Secondary"
+              value={colors.secondary}
+              onChange={(v) => p.update({ colors: { ...colors, secondary: v } })}
+            />
+            <button
+              className="press mt-2 rounded-lg px-2 py-1 text-xs text-white/70 hover:bg-white/10 disabled:opacity-40"
+              disabled={!p.settings.colors}
+              onClick={() => p.update({ colors: null })}
+            >
+              Reset colours
+            </button>
+          </Panel>
+
+          <Panel label="Lyric timing" icon={<Clock className="size-4" />}>
+            <Label>Timing for this song</Label>
+            <p className="pb-4 text-xs text-white/60">
+              Nudge if lyrics run ahead or behind. Saved per song. Shortcuts: [ and ].
+            </p>
+            <div className="flex items-center justify-between gap-2">
+              <button className="press rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/15" onClick={() => p.onOffset(p.offset - 100)}>
+                Earlier
+              </button>
+              <span className="tabular-nums text-sm">
+                {p.offset === 0 ? 'In sync' : `${p.offset > 0 ? '+' : '−'}${(Math.abs(p.offset) / 1000).toFixed(1)}s`}
+              </span>
+              <button className="press rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/15" onClick={() => p.onOffset(p.offset + 100)}>
+                Later
+              </button>
+            </div>
+            <button
+              className="press mt-2 rounded-lg px-2 py-1 text-xs text-white/70 hover:bg-white/10 disabled:opacity-40"
+              disabled={p.offset === 0}
+              onClick={() => p.onOffset(0)}
+            >
+              Reset timing
+            </button>
+          </Panel>
+
+          <Panel label="Phone & other devices" icon={<Smartphone className="size-4" />} width="w-80">
+            <DevicesPanel
+              spotify={p.spotify}
+              clientId={p.settings.spotifyClientId}
+              onClientId={(v) => p.update({ spotifyClientId: v })}
+            />
+          </Panel>
+
+          <IconButton label="Overlay on desktop (Ctrl+Shift+L)" onClick={() => desktop.setOverlay(true)}>
+            <PictureInPicture2 className="size-4" />
+          </IconButton>
+          <span className="mx-1 h-4 w-px bg-white/15" aria-hidden />
+          <IconButton label="Minimize" onClick={() => desktop.minimize()}>
+            <Minus className="size-4" />
+          </IconButton>
+          <IconButton label="Maximize" onClick={() => desktop.toggleMaximize()}>
+            <Maximize2 className="size-4" />
+          </IconButton>
+          <IconButton label="Close to tray" onClick={() => desktop.hide()} danger>
+            <X className="size-4" />
+          </IconButton>
+        </div>
+      </header>
+    </Tooltip.Provider>
+  )
+}

@@ -1,0 +1,181 @@
+import { useEffect, useRef, useState } from 'react'
+import { demoTrack, sampleTrack } from './demo'
+import type { RemotePlaying, SpotifyRemote } from './spotify'
+import type { Track } from './types'
+
+/** Shape emitted by the Rust media-session reader (src-tauri/src/media.rs). */
+type NowPlaying = {
+  sourceApp: string
+  isSpotify: boolean
+  title: string
+  artist: string
+  album: string
+  durationMs: number
+  positionMs: number
+  updatedAtMs: number
+  playing: boolean
+}
+type Art = { key: string; dataUrl: string }
+
+export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+/** Where the current track comes from: this PC's Spotify app, Spotify on another device, or the demo. */
+export type Source = 'local' | 'remote' | 'demo'
+
+export type PlayerState = {
+  /** 'live' = a real player is reporting; 'demo' = built-in preview track. */
+  mode: 'live' | 'demo'
+  source: Source
+  track: Track
+  playing: boolean
+  sourceApp: string | null
+  isSpotify: boolean
+  /** Name of the remote device (e.g. a phone) when source is 'remote'. */
+  device: string | null
+}
+
+type ClockBase = { positionMs: number; updatedAtMs: number; playing: boolean; source?: Source }
+
+/** How long a new choice of source must hold before we switch, so one odd sample doesn't flicker the view. */
+const SWITCH_GRACE_MS = 1500
+
+const keyOf = (np: { title: string; artist: string }) => `${np.title}\u001f${np.artist}`
+
+function toTrack(np: NowPlaying | RemotePlaying, art: Art | null): Track {
+  const key = keyOf(np)
+  return {
+    id: key,
+    title: np.title,
+    artist: np.artist,
+    album: np.album,
+    artUrl: art && art.key === key ? art.dataUrl : null,
+    durationMs: np.durationMs,
+  }
+}
+
+/**
+ * Priority: this PC's Spotify while it plays (most accurate, real audio) → Spotify on another
+ * device (playing, or paused on a track) → this PC's Spotify paused → demo.
+ */
+function pickSource(local: NowPlaying | null, remote: RemotePlaying | null): Source {
+  if (local?.playing) return 'local'
+  if (remote) return 'remote'
+  if (local) return 'local'
+  return 'demo'
+}
+
+/** Follows `desired`, but only after it has held for SWITCH_GRACE_MS. */
+function useStickySource(desired: Source): Source {
+  const [sticky, setSticky] = useState<Source>(desired)
+  useEffect(() => {
+    if (desired === sticky) return
+    const t = setTimeout(() => setSticky(desired), SWITCH_GRACE_MS)
+    return () => clearTimeout(t)
+  }, [desired, sticky])
+  return sticky
+}
+
+/**
+ * Follows the system "now playing" session through Tauri, plus Spotify on other devices when signed in.
+ * Falls back to the demo track when nothing is playing, outside Tauri, or when forced.
+ * `sampleFailed`: the sample song's lyrics couldn't be fetched, so demo the built-in song instead.
+ */
+export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pick<SpotifyRemote, 'now' | 'art'>) {
+  const [now, setNow] = useState<NowPlaying | null>(null)
+  const [art, setArt] = useState<Art | null>(null)
+  const clock = useRef<ClockBase>({ positionMs: 0, updatedAtMs: Date.now(), playing: true })
+  const demoStart = useRef(performance.now())
+  /** Last sample folded into `clock`, so the base is only recomputed when a new sample arrives. */
+  const sampleRef = useRef<NowPlaying | RemotePlaying | null>(null)
+
+  useEffect(() => {
+    if (!isTauri) return
+    let disposed = false
+    const unlisten: (() => void)[] = []
+    ;(async () => {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const { listen } = await import('@tauri-apps/api/event')
+      const u1 = await listen<NowPlaying | null>('now-playing', (e) => setNow(e.payload))
+      const u2 = await listen<Art>('now-playing-art', (e) => setArt(e.payload))
+      if (disposed) {
+        u1()
+        u2()
+        return
+      }
+      unlisten.push(u1, u2)
+      const snap = await invoke<{ now: NowPlaying | null; art: Art | null }>('get_now_playing')
+      if (!disposed) {
+        setNow(snap.now)
+        setArt(snap.art)
+      }
+    })().catch((err) => console.error('player bridge failed', err))
+    return () => {
+      disposed = true
+      unlisten.forEach((u) => u())
+    }
+  }, [])
+
+  const remoteNow = remote?.now ?? null
+  const desired = pickSource(now, remoteNow)
+  const sticky = useStickySource(desired)
+  // Keep the previous source during the grace period, unless it has nothing to show at all.
+  const sampleOf = (s: Source) => (s === 'local' ? now : s === 'remote' ? remoteNow : null)
+  const source: Source = forceDemo ? 'demo' : sampleOf(sticky) ? sticky : desired
+  const sample = sampleOf(source)
+  const live = sample !== null
+
+  // Keep the extrapolation base in a ref so getTime stays stable across renders.
+  // If the player resumes without refreshing its timestamp, extrapolating from the old
+  // timestamp would jump ahead by the paused duration, so restart the clock from now.
+  if (sample && sampleRef.current !== sample) {
+    sampleRef.current = sample
+    const prev = clock.current
+    // Only compare timestamps from the same source: local and remote clocks aren't comparable.
+    const resumedStale =
+      prev.source === source && sample.playing && !prev.playing && sample.updatedAtMs <= prev.updatedAtMs
+    clock.current = {
+      positionMs: sample.positionMs,
+      updatedAtMs: resumedStale ? Date.now() : sample.updatedAtMs,
+      playing: sample.playing,
+      source,
+    }
+  }
+
+  const demo = sampleFailed ? demoTrack : sampleTrack
+  let state: PlayerState
+  if (source === 'remote' && remoteNow) {
+    state = {
+      mode: 'live',
+      source,
+      track: toTrack(remoteNow, remote?.art ?? null),
+      playing: remoteNow.playing,
+      sourceApp: 'Spotify',
+      isSpotify: true,
+      device: remoteNow.device,
+    }
+  } else if (source === 'local' && now) {
+    state = {
+      mode: 'live',
+      source,
+      track: toTrack(now, art),
+      playing: now.playing,
+      sourceApp: now.sourceApp,
+      isSpotify: now.isSpotify,
+      device: null,
+    }
+  } else {
+    state = { mode: 'demo', source: 'demo', track: demo, playing: true, sourceApp: null, isSpotify: false, device: null }
+  }
+
+  /** Raw position in ms (without user offset). */
+  const getPosition =
+    live && sample
+      ? () => {
+          const c = clock.current
+          const p = c.playing ? c.positionMs + (Date.now() - c.updatedAtMs) : c.positionMs
+          return sample.durationMs > 0 ? Math.min(p, sample.durationMs) : p
+        }
+      : () => (performance.now() - demoStart.current) % demo.durationMs
+
+  return { state, getPosition, hasPlayer: now !== null || remoteNow !== null }
+}
