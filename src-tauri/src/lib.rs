@@ -1,12 +1,13 @@
 mod audio;
 mod media;
+mod screens;
 mod spotify;
 
 use std::sync::Mutex;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Wry,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent, Wry,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -107,8 +108,8 @@ fn toggle_overlay(app: &AppHandle) {
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
         let _ = w.unminimize();
+        let _ = w.show();
         let _ = w.set_focus();
     }
 }
@@ -118,6 +119,12 @@ pub fn run() {
     let overlay_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyL);
 
     tauri::Builder::default()
+        // Must be the first plugin: a second launch hands over to the running copy and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Leave overlay mode first, otherwise the window comes back click-through and unusable.
+            let _ = apply_overlay(app, false);
+            show_main(app);
+        }))
         // Used from Rust only (to open the Spotify sign-in page); no opener permissions are granted to the webview.
         .plugin(tauri_plugin_opener::init())
         .plugin(
@@ -141,8 +148,26 @@ pub fn run() {
             spotify::spotify_snapshot,
             spotify::spotify_connect,
             spotify::spotify_cancel_connect,
-            spotify::spotify_disconnect
+            spotify::spotify_disconnect,
+            screens::screens_info,
+            screens::open_second_screen,
+            screens::close_second_screen
         ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                let app = window.app_handle();
+                // A closed window no longer holds system-audio capture open.
+                app.state::<audio::AudioState>().set_wanted(window.label(), false);
+                match window.label() {
+                    // Closing the main window takes the second screen with it, so the app can exit.
+                    "main" => screens::close(app),
+                    screens::LABEL => {
+                        let _ = app.emit("second-screen-changed", false);
+                    }
+                    _ => {}
+                }
+            }
+        })
         .setup(move |app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(

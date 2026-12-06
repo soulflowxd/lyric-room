@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { isSecondScreen } from './screen'
 
 export type GlowMode = 'off' | 'song' | 'rainbow'
 
@@ -25,7 +26,15 @@ export type Settings = {
   spotifyClientId: string
 }
 
-const KEY = 'lyricroom.settings.v1'
+const MAIN_KEY = 'lyricroom.settings.v1'
+/** The second screen has its own look (theme, font, colours...), seeded from the main window on first open. */
+const SCREEN2_KEY = 'lyricroom.settings.screen2.v1'
+
+/** Same in every window. They always live under MAIN_KEY, and windows pick up each other's changes. */
+const SHARED = ['spotifyClientId', 'forceDemo', 'offsets'] as const
+type Shared = Pick<Settings, (typeof SHARED)[number]>
+const sharedOf = (s: Settings): Shared => ({ spotifyClientId: s.spotifyClientId, forceDemo: s.forceDemo, offsets: s.offsets })
+const sameShared = (a: Shared, b: Shared) => JSON.stringify(a) === JSON.stringify(b)
 
 export const defaults: Settings = {
   themeId: 'classic',
@@ -41,9 +50,8 @@ export const defaults: Settings = {
   spotifyClientId: '',
 }
 
-function load(): Settings {
+function parse(raw: string | null): Settings {
   try {
-    const raw = localStorage.getItem(KEY)
     if (!raw) return defaults
     const parsed = JSON.parse(raw) as Partial<Settings>
     // Older versions stored glow as a boolean.
@@ -55,14 +63,45 @@ function load(): Settings {
   }
 }
 
+function load(): Settings {
+  const main = parse(localStorage.getItem(MAIN_KEY))
+  if (!isSecondScreen) return main
+  // First open of the second screen: start from the main window's look.
+  const own = localStorage.getItem(SCREEN2_KEY)
+  return { ...(own ? parse(own) : main), ...sharedOf(main) }
+}
+
+const trimOffsets = (offsets: Settings['offsets']) => {
+  // Keep the offsets map from growing forever: remember the most recent 300 tracks.
+  const entries = Object.entries(offsets)
+  return entries.length > 300 ? Object.fromEntries(entries.slice(-300)) : offsets
+}
+
 export function useSettings() {
   const [settings, setSettings] = useState<Settings>(load)
   useEffect(() => {
-    // Keep the offsets map from growing forever: remember the most recent 300 tracks.
-    const entries = Object.entries(settings.offsets)
-    const trimmed = entries.length > 300 ? { ...settings, offsets: Object.fromEntries(entries.slice(-300)) } : settings
-    localStorage.setItem(KEY, JSON.stringify(trimmed))
+    const trimmed = { ...settings, offsets: trimOffsets(settings.offsets) }
+    if (!isSecondScreen) {
+      localStorage.setItem(MAIN_KEY, JSON.stringify(trimmed))
+      return
+    }
+    localStorage.setItem(SCREEN2_KEY, JSON.stringify(trimmed))
+    // Shared values changed here (e.g. "Back to Spotify", a timing nudge): write them through to the main key.
+    const main = parse(localStorage.getItem(MAIN_KEY))
+    if (!sameShared(sharedOf(main), sharedOf(trimmed))) {
+      localStorage.setItem(MAIN_KEY, JSON.stringify({ ...main, ...sharedOf(trimmed) }))
+    }
   }, [settings])
+  // Another window changed the shared values. Only the shared fields are taken, so each window keeps its own look.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== MAIN_KEY || e.newValue === null) return
+      const next = sharedOf(parse(e.newValue))
+      setSettings((s) => (sameShared(sharedOf(s), next) ? s : { ...s, ...next }))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
   const update = useCallback((patch: Partial<Settings> | ((s: Settings) => Partial<Settings>)) => {
     setSettings((s) => ({ ...s, ...(typeof patch === 'function' ? patch(s) : patch) }))
   }, [])

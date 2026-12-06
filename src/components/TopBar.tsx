@@ -14,6 +14,7 @@ import {
   LayoutGrid,
   Maximize2,
   Minus,
+  MonitorUp,
   Palette as PaletteIcon,
   PictureInPicture2,
   Smartphone,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { desktop } from '../lib/desktop'
+import { monitorLabel, secondScreen, useSecondScreen } from '../lib/screen'
 import { FONTS, type CustomColors, type Settings } from '../lib/settings'
 import { isValidClientId, SPOTIFY_REDIRECT_URI, type SpotifyRemote } from '../lib/spotify'
 import type { Palette } from '../lib/types'
@@ -155,6 +157,8 @@ type Props = {
   galleryOpen: boolean
   onGalleryOpen: (open: boolean) => void
   spotify: SpotifyRemote
+  /** This bar belongs to the second-screen window: no Spotify sign-in, overlay or window controls. */
+  secondScreen?: boolean
 }
 
 /** Copies text and briefly confirms. */
@@ -298,6 +302,135 @@ function DevicesPanel({
         Sign-in is stored in Windows Credential Manager. Only Spotify's own servers are contacted.
       </p>
     </>
+  )
+}
+
+const SCREEN_LABEL = 'Show on another screen'
+
+/** "Show on another screen": opens (or moves, or closes) one extra lyrics window. */
+function ScreenPanel() {
+  const screens = useSecondScreen()
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  if (!screens.available) {
+    // Plain browser during development: there are no windows or monitors to manage.
+    return (
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            aria-label={`${SCREEN_LABEL} (desktop app only)`}
+            aria-disabled
+            className="grid size-8 cursor-not-allowed place-items-center rounded-lg text-white/40 outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          >
+            <MonitorUp className="size-4" />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content sideOffset={8} className="glass rounded-lg px-2 py-1 text-xs text-white">
+            {SCREEN_LABEL} · Desktop app only
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    )
+  }
+  const info = screens.info
+  const monitors = info?.monitors ?? []
+  const isOpen = info?.open ?? false
+  const act = async (action: () => Promise<void>) => {
+    setBusy(true)
+    await action()
+    setBusy(false)
+  }
+  return (
+    <Panel
+      label={SCREEN_LABEL}
+      icon={<MonitorUp className="size-4" />}
+      width="w-80"
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (o) void screens.refresh()
+      }}
+    >
+      <Label>{isOpen ? 'Second screen · Move to…' : SCREEN_LABEL}</Label>
+      {!info && !screens.error ? (
+        <p className="text-sm text-white/60">Looking for screens…</p>
+      ) : monitors.length > 1 ? (
+        <>
+          <p className="pb-4 text-xs text-white/60">
+            {isOpen
+              ? 'Pick a screen to move the lyrics to. It fills that screen.'
+              : 'Open a second lyrics window that fills the screen you pick. It follows the same song and has its own style.'}
+          </p>
+          <ul className="flex flex-col gap-1" aria-label="Connected screens">
+            {monitors.map((m, i) => {
+              const here = isOpen && m.hasSecond && (info?.fullscreen ?? false)
+              const tags = [m.hasMain && 'This window', m.primary && 'Main display'].filter(Boolean).join(' · ')
+              return (
+                <li key={m.name || i}>
+                  <button
+                    type="button"
+                    disabled={busy || here}
+                    aria-current={here || undefined}
+                    onClick={() => act(() => screens.open(m.name))}
+                    className={clsx(
+                      'press flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left outline-none',
+                      'hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60 disabled:hover:bg-transparent',
+                      here && 'bg-white/10',
+                    )}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm">{monitorLabel(m, i)}</span>
+                      <span className="block truncate text-xs text-white/50 tabular-nums">
+                        {m.width} × {m.height}
+                        {tags ? ` · ${tags}` : ''}
+                      </span>
+                    </span>
+                    {here ? (
+                      <Check className="size-4 shrink-0 text-emerald-400" aria-label="Showing here" />
+                    ) : (
+                      <span className="shrink-0 text-xs text-white/60">{isOpen ? 'Move' : 'Open'}</span>
+                    )}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      ) : (
+        <>
+          <p className="pb-4 text-xs text-white/60">
+            Only one screen is connected. You can open a second lyrics window and drag it to another screen later.
+          </p>
+          {!isOpen && (
+            <button
+              type="button"
+              disabled={busy || !info}
+              onClick={() => act(() => screens.open(null))}
+              className="press rounded-lg bg-white px-4 py-2 text-sm font-medium text-black outline-none hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-40"
+            >
+              Open second window
+            </button>
+          )}
+        </>
+      )}
+      {isOpen && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => act(screens.close)}
+          className="press mt-4 rounded-lg bg-white/10 px-4 py-2 text-sm outline-none hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-40"
+        >
+          Close second screen
+        </button>
+      )}
+      {screens.error && (
+        <p className="pt-2 text-xs text-red-300" role="alert">
+          {screens.error}
+        </p>
+      )}
+    </Panel>
   )
 }
 
@@ -541,27 +674,40 @@ export function TopBar(p: Props) {
             </button>
           </Panel>
 
-          <Panel label="Phone & other devices" icon={<Smartphone className="size-4" />} width="w-80">
-            <DevicesPanel
-              spotify={p.spotify}
-              clientId={p.settings.spotifyClientId}
-              onClientId={(v) => p.update({ spotifyClientId: v })}
-            />
-          </Panel>
+          {p.secondScreen ? (
+            <>
+              <span className="mx-1 h-4 w-px bg-white/15" aria-hidden />
+              <IconButton label="Close second screen (Esc)" onClick={() => secondScreen.close().catch(console.error)} danger>
+                <X className="size-4" />
+              </IconButton>
+            </>
+          ) : (
+            <>
+              <Panel label="Phone & other devices" icon={<Smartphone className="size-4" />} width="w-80">
+                <DevicesPanel
+                  spotify={p.spotify}
+                  clientId={p.settings.spotifyClientId}
+                  onClientId={(v) => p.update({ spotifyClientId: v })}
+                />
+              </Panel>
 
-          <IconButton label="Overlay on desktop (Ctrl+Shift+L)" onClick={() => desktop.setOverlay(true)}>
-            <PictureInPicture2 className="size-4" />
-          </IconButton>
-          <span className="mx-1 h-4 w-px bg-white/15" aria-hidden />
-          <IconButton label="Minimize" onClick={() => desktop.minimize()}>
-            <Minus className="size-4" />
-          </IconButton>
-          <IconButton label="Maximize" onClick={() => desktop.toggleMaximize()}>
-            <Maximize2 className="size-4" />
-          </IconButton>
-          <IconButton label="Close to tray" onClick={() => desktop.hide()} danger>
-            <X className="size-4" />
-          </IconButton>
+              <ScreenPanel />
+
+              <IconButton label="Overlay on desktop (Ctrl+Shift+L)" onClick={() => desktop.setOverlay(true)}>
+                <PictureInPicture2 className="size-4" />
+              </IconButton>
+              <span className="mx-1 h-4 w-px bg-white/15" aria-hidden />
+              <IconButton label="Minimize" onClick={() => desktop.minimize()}>
+                <Minus className="size-4" />
+              </IconButton>
+              <IconButton label="Maximize" onClick={() => desktop.toggleMaximize()}>
+                <Maximize2 className="size-4" />
+              </IconButton>
+              <IconButton label="Close to tray" onClick={() => desktop.hide()} danger>
+                <X className="size-4" />
+              </IconButton>
+            </>
+          )}
         </div>
       </header>
     </Tooltip.Provider>

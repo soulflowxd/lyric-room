@@ -11,6 +11,7 @@ import { desktop, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
 import { resolvePalette } from './lib/palette'
 import { usePlayer } from './lib/player'
+import { isSecondScreen, secondScreen } from './lib/screen'
 import { useSettings } from './lib/settings'
 import { useSpotify } from './lib/spotify'
 import type { Palette, ThemeDef } from './lib/types'
@@ -38,7 +39,8 @@ function statusMessage(r: LyricsResult): string | null {
 
 export default function App() {
   const [settings, update] = useSettings()
-  const overlay = useOverlay()
+  // Overlay mode belongs to the main window; the second screen never turns see-through.
+  const overlay = useOverlay(!isSecondScreen)
   // The demo plays a real sample song; if its lyrics can't be fetched, fall back to the built-in one.
   const [sampleFailed, setSampleFailed] = useState(false)
   const spotify = useSpotify()
@@ -131,7 +133,11 @@ export default function App() {
       else if (e.key === 'ArrowLeft') cycleTheme(-1)
       else if (e.key === '[') setOffset(offsetRef.current - 100)
       else if (e.key === ']') setOffset(offsetRef.current + 100)
-      else if (e.key === 'Escape') setTourIndex(null)
+      else if (e.key === 'Escape') {
+        // Esc stops a preview first; on the second screen it then closes the window.
+        if (touring) setTourIndex(null)
+        else if (isSecondScreen) secondScreen.close().catch(console.error)
+      }
       else if (e.key === 'Enter' && touring) {
         update({ themeId: theme.id })
         setTourIndex(null)
@@ -140,6 +146,10 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [cycleTheme, setOffset, touring, theme.id, update])
+
+  useEffect(() => {
+    if (isSecondScreen) document.title = 'Lyric Room · second screen'
+  }, [])
 
   // Auto-hide chrome when the mouse is idle (unless a panel is open).
   const [active, setActive] = useState(true)
@@ -241,6 +251,7 @@ export default function App() {
               offset={offset}
               onOffset={setOffset}
               spotify={spotify}
+              secondScreen={isSecondScreen}
               gallery={
                 <Gallery
                   lyrics={lyrics ?? demoLyrics}

@@ -10,6 +10,9 @@ fn main() {
     "spotify_connect",
     "spotify_cancel_connect",
     "spotify_disconnect",
+    "screens_info",
+    "open_second_screen",
+    "close_second_screen",
   ])))
   .expect("failed to run tauri-build");
 }

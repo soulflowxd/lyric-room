@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-screens-info"
+description = "Enables the screens_info command without any pre-configured scope."
+commands.allow = ["screens_info"]
+
+[[permission]]
+identifier = "deny-screens-info"
+description = "Denies the screens_info command without any pre-configured scope."
+commands.deny = ["screens_info"]

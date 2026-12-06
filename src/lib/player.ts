@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { demoTrack, sampleTrack } from './demo'
+import { isSecondScreen } from './screen'
 import type { RemotePlaying, SpotifyRemote } from './spotify'
 import type { Track } from './types'
 
@@ -38,6 +39,17 @@ type ClockBase = { positionMs: number; updatedAtMs: number; playing: boolean; so
 
 /** How long a new choice of source must hold before we switch, so one odd sample doesn't flicker the view. */
 const SWITCH_GRACE_MS = 1500
+
+/** When the main window started the demo song (Unix ms), so the second screen shows the same line. */
+const DEMO_EPOCH_KEY = 'lyricroom.demoEpoch'
+
+function initialDemoEpoch(): number {
+  if (isSecondScreen) {
+    const v = Number(localStorage.getItem(DEMO_EPOCH_KEY))
+    if (Number.isFinite(v) && v > 0 && v <= Date.now()) return v
+  }
+  return Date.now()
+}
 
 const keyOf = (np: { title: string; artist: string }) => `${np.title}\u001f${np.artist}`
 
@@ -84,7 +96,10 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
   const [now, setNow] = useState<NowPlaying | null>(null)
   const [art, setArt] = useState<Art | null>(null)
   const clock = useRef<ClockBase>({ positionMs: 0, updatedAtMs: Date.now(), playing: true })
-  const demoStart = useRef(performance.now())
+  const [demoStart] = useState(initialDemoEpoch)
+  useEffect(() => {
+    if (!isSecondScreen) localStorage.setItem(DEMO_EPOCH_KEY, String(demoStart))
+  }, [demoStart])
   /** Last sample folded into `clock`, so the base is only recomputed when a new sample arrives. */
   const sampleRef = useRef<NowPlaying | RemotePlaying | null>(null)
 
@@ -175,7 +190,7 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
           const p = c.playing ? c.positionMs + (Date.now() - c.updatedAtMs) : c.positionMs
           return sample.durationMs > 0 ? Math.min(p, sample.durationMs) : p
         }
-      : () => (performance.now() - demoStart.current) % demo.durationMs
+      : () => (Date.now() - demoStart) % demo.durationMs
 
   return { state, getPosition, hasPlayer: now !== null || remoteNow !== null }
 }

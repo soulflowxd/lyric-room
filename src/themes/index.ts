@@ -20,6 +20,11 @@ import vinyl from './vinyl'
 import wall from './wall'
 import book from './book'
 import web from './web'
+import flap from './flap'
+import receipt from './receipt'
+import cinema from './cinema'
+import notebook from './notebook'
+import typewriter from './typewriter'
 
 export const THEMES: ThemeDef[] = [
   classic,
@@ -43,6 +48,11 @@ export const THEMES: ThemeDef[] = [
   sphere,
   spotlight,
   jets,
+  flap,
+  receipt,
+  cinema,
+  notebook,
+  typewriter,
 ]
 
 export const themeById = (id: string) => THEMES.find((t) => t.id === id) ?? THEMES[0]

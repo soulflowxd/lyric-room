@@ -25,10 +25,10 @@ export const desktop = {
 }
 
 /** Tracks overlay mode, which can also be toggled from the tray or Ctrl+Shift+L. */
-export function useOverlay(): boolean {
+export function useOverlay(enabled = true): boolean {
   const [on, setOn] = useState(false)
   useEffect(() => {
-    if (!isTauri) return
+    if (!isTauri || !enabled) return
     let un: (() => void) | undefined
     let disposed = false
     ;(async () => {
@@ -43,6 +43,6 @@ export function useOverlay(): boolean {
       disposed = true
       un?.()
     }
-  }, [])
-  return on
+  }, [enabled])
+  return enabled && on
 }

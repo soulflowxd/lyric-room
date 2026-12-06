@@ -18,6 +18,9 @@
     "allow-spotify-snapshot",
     "allow-spotify-connect",
     "allow-spotify-cancel-connect",
-    "allow-spotify-disconnect"
+    "allow-spotify-disconnect",
+    "allow-screens-info",
+    "allow-open-second-screen",
+    "allow-close-second-screen"
   ]
 }

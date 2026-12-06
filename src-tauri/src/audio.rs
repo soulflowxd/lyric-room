@@ -5,6 +5,7 @@
 //! memory on this PC; only 16 band levels per frame are sent to the UI.
 
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,14 +25,30 @@ pub struct Frame {
     beat: bool,
 }
 
+/// Capture runs once for the whole app while at least one window wants it, so two
+/// windows never open two loopback streams or switch each other's capture off.
 #[derive(Default)]
 pub struct AudioState {
     pub enabled: Arc<AtomicBool>,
+    /// Labels of the windows that currently want audio frames.
+    wants: Mutex<HashSet<String>>,
+}
+
+impl AudioState {
+    pub fn set_wanted(&self, label: &str, wanted: bool) {
+        let mut wants = self.wants.lock().unwrap();
+        if wanted {
+            wants.insert(label.to_owned());
+        } else {
+            wants.remove(label);
+        }
+        self.enabled.store(!wants.is_empty(), Ordering::Relaxed);
+    }
 }
 
 #[tauri::command]
-pub fn set_audio_capture(state: tauri::State<'_, AudioState>, enabled: bool) {
-    state.enabled.store(enabled, Ordering::Relaxed);
+pub fn set_audio_capture(window: tauri::WebviewWindow, state: tauri::State<'_, AudioState>, enabled: bool) {
+    state.set_wanted(window.label(), enabled);
 }
 
 struct Shared {
@@ -243,5 +260,22 @@ impl Analyzer {
             treble: avg(10, BANDS),
             beat,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_stays_on_while_any_window_wants_it() {
+        let st = AudioState::default();
+        st.set_wanted("main", true);
+        st.set_wanted("screen-2", true);
+        st.set_wanted("main", false);
+        assert!(st.enabled.load(Ordering::Relaxed), "second window still wants audio");
+        st.set_wanted("screen-2", true);
+        st.set_wanted("screen-2", false);
+        assert!(!st.enabled.load(Ordering::Relaxed));
     }
 }
