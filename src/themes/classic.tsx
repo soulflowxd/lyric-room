@@ -150,7 +150,7 @@ const classic: ThemeDef = {
   id: 'classic',
   name: 'Sheet',
   blurb: 'The full lyric sheet, scrolling with the song as each word fills in.',
-  font: 'Inter Variable',
+  font: 'Allo Sharp',
   palette: {
     bg: '#121214',
     text: 'rgba(255,255,255,0.92)',

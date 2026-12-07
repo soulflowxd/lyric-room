@@ -6,12 +6,16 @@ import { canvasStyle, mix, rgba, toRgb, type RGB } from '../visualizers/canvas'
 
 /**
  * Sphere: Roll's one-huge-extruded-word drum, but the drum changes axis line by line.
- * Each line picks a direction (up, down, left, right; never the same twice in a row): up/down
- * tumble around the horizontal axis like Roll, left/right swing round a vertical drum so the
- * next word wheels in from the side and the last one swings away mirrored through the back.
- * Many line changes also make a 90° cube-face turn: every line carries a cumulative quarter-turn
- * count and the whole stack springs round the view axis, so the new line arrives sideways and
- * settles upright while the old one ends up turned 90° and fading.
+ * Words only ever move the way you read, never backwards: each line either rolls UP like Roll
+ * (new word from below, sung words over the top) or swings round a vertical drum toward the
+ * start of the line (new word in from the right, sung words away to the left; mirrored for
+ * right-to-left scripts). Lines alternate between the two.
+ * Many sideways lines also arrive with a 90° cube-face turn of the whole stack, always spinning
+ * the same way (clockwise; anticlockwise for right-to-left). Only sideways lines turn, because
+ * that spin is the one that keeps every word moving the reading way while it happens: the new
+ * line starts out rolling up and swings round to rolling sideways, and the old line's words swing
+ * from above round to the side, still moving away. (A turn into an up-rolling line would start
+ * it sliding the wrong way, so those never turn.)
  * Each word keeps its own line's axis for life, so the sequence stays continuous and never snaps.
  */
 
@@ -186,27 +190,28 @@ function SphereTheme(props: ThemeProps) {
     // Per-line plan: roll direction + cumulative quarter turns. Index = line + 1 (intro is line -1).
     let plans: Plan[] = []
     let seed = 0
-    // Words travel the way the text is read: down the page, and sideways toward the reading
-    // direction (left-to-right for English; right-to-left only for Arabic, Hebrew and similar).
-    let sideDir: Dir = 3
-    // Turns always spin one way: clockwise for left-to-right scripts, counter-clockwise for RTL.
+    // Words travel the way text flows past when you read: up the page (like Roll), and sideways
+    // against the reading direction, so for English new words come in from the right and leave to
+    // the left; for Arabic, Hebrew and similar it's mirrored.
+    let sideDir: Dir = 2
+    // The one spin that keeps a turning sideways line moving the reading way (see the top comment).
     let spin = 1
     const planAt = (L: number): Plan => {
       const i = Math.max(0, L + 1)
       while (plans.length <= i) {
         const j = plans.length
         if (j === 0) {
-          plans.push({ dir: 1, turns: 0 })
+          plans.push({ dir: 0, turns: 0 })
           continue
         }
         const prev = plans[j - 1]
         const r1 = hash(seed, j * 3 + 1)
         const r2 = hash(seed, j * 3 + 2)
-        // Only two directions follow reading order (down, and sideways with the script), so mostly
+        // Only two directions follow reading order (up, and sideways against the script), so mostly
         // alternate between them and sometimes keep the same one for another line.
-        const dir: Dir = r1 < 0.7 ? (isH(prev.dir) ? 1 : sideDir) : prev.dir
-        const axisChange = isH(dir) !== isH(prev.dir)
-        const turn = r2 < (axisChange ? 0.7 : 0.25) ? spin : 0
+        const dir: Dir = r1 < 0.7 ? (isH(prev.dir) ? 0 : sideDir) : prev.dir
+        // Turn into most new sideways lines, and now and then between two sideways lines.
+        const turn = isH(dir) && r2 < (isH(prev.dir) ? 0.25 : 0.7) ? spin : 0
         plans.push({ dir, turns: prev.turns + turn })
       }
       return plans[i]
@@ -254,8 +259,8 @@ function SphereTheme(props: ThemeProps) {
         seq = buildTokens(p.lyrics, p.track)
         seed = strHash(`${seqTitle ?? ''}|${p.lyrics.lines.length}|${p.lyrics.lines[0]?.text ?? ''}`)
         plans = []
-        sideDir = isRtl(p.lyrics) ? 2 : 3
-        spin = sideDir === 3 ? 1 : -1
+        sideDir = isRtl(p.lyrics) ? 3 : 2
+        spin = sideDir === 2 ? 1 : -1
       }
       const { tokens } = seq
       const n = tokens.length
@@ -302,8 +307,10 @@ function SphereTheme(props: ThemeProps) {
           pos = target - 1.4 // always roll forward into place, even after seeking back
           vel = 0
         }
-        if (Math.abs(curPlan.turns - turnPos) > 1.5) {
-          turnPos = curPlan.turns - Math.sign(curPlan.turns - turnPos)
+        // Turns only ever spin forward (`spin`'s way). After a far seek or any seek back, settle
+        // straight into place instead of unwinding, which would spin and slide the wrong way.
+        if ((curPlan.turns - turnPos) * spin > 1.5 || (curPlan.turns - turnPos) * spin < -0.01) {
+          turnPos = curPlan.turns
           turnVel = 0
         }
         const k = 80
@@ -585,7 +592,7 @@ function SphereTheme(props: ThemeProps) {
 const sphere: ThemeDef = {
   id: 'sphere',
   name: 'Sphere',
-  blurb: 'Roll, but the drum changes axis line by line: words roll down or sideways in reading direction, with 90° cube-face turns.',
+  blurb: 'Roll, but the drum changes axis line by line, with 90° cube-face turns: words always roll up, or in from the side the way you read.',
   font: "'Archivo Black', system-ui",
   palette: {
     bg: '#120d0a',

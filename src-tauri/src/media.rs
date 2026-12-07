@@ -98,6 +98,10 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// How far a sample may sit from the UI's extrapolation before we send it. Small enough that
+/// lyrics stay on the beat; the UI glides small corrections instead of jumping.
+const DRIFT_MS: i64 = 150;
+
 /// True when the new sample differs from what the UI would already extrapolate.
 fn meaningfully_changed(prev: &Option<NowPlaying>, next: &Option<NowPlaying>) -> bool {
     match (prev, next) {
@@ -118,7 +122,7 @@ fn meaningfully_changed(prev: &Option<NowPlaying>, next: &Option<NowPlaying>) ->
             } else {
                 a.position_ms
             };
-            (b.position_ms - expected).abs() > 400
+            (b.position_ms - expected).abs() > DRIFT_MS
         }
         _ => true,
     }
@@ -129,24 +133,33 @@ fn meaningfully_changed(prev: &Option<NowPlaying>, next: &Option<NowPlaying>) ->
 /// `control::Pending`), so the UI doesn't bounce back while the player catches up.
 fn publish(app: &AppHandle, next: Option<NowPlaying>) {
     let state = app.state::<MediaState>();
-    {
-        let mut pending = state.pending.lock().unwrap();
-        if let Some(p) = *pending {
-            let met = next.as_ref().is_some_and(|n| p.met(n.playing, n.position_ms, n.updated_at_ms));
+    // The first real sample after a command replaces our guess outright: the guess was stamped
+    // when the command was sent, and the player may have taken a moment to act on it.
+    // Lock order everywhere: pending, then now. Holding pending throughout means a prediction
+    // published meanwhile can't be overwritten by this (older) sample.
+    let mut pending = state.pending.lock().unwrap();
+    let mut cur = state.now.lock().unwrap();
+    let resolved = match *pending {
+        Some(p) => {
+            let met = next.as_ref().is_some_and(|n| {
+                // A different track (the song ended mid-seek, say) settles the command too.
+                p.met(n.playing, n.position_ms, n.updated_at_ms)
+                    || cur.as_ref().is_some_and(|c| track_key(c) != track_key(n))
+            });
             if !met && !p.expired(std::time::Instant::now()) {
                 return;
             }
             *pending = None;
+            true
         }
-    }
-    let changed = {
-        let mut cur = state.now.lock().unwrap();
-        let changed = meaningfully_changed(&cur, &next);
-        if changed {
-            *cur = next.clone();
-        }
-        changed
+        None => false,
     };
+    let changed = resolved || meaningfully_changed(&cur, &next);
+    if changed {
+        *cur = next.clone();
+    }
+    drop(cur);
+    drop(pending);
     if changed {
         let _ = app.emit("now-playing", next);
     }
@@ -157,8 +170,10 @@ fn publish(app: &AppHandle, next: Option<NowPlaying>) {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn publish_predicted(app: &AppHandle, predicted: NowPlaying, pending: Pending) {
     let state = app.state::<MediaState>();
-    *state.pending.lock().unwrap() = Some(pending);
+    let mut p = state.pending.lock().unwrap();
+    *p = Some(pending);
     *state.now.lock().unwrap() = Some(predicted.clone());
+    drop(p);
     let _ = app.emit("now-playing", Some(predicted));
 }
 
@@ -176,16 +191,19 @@ pub async fn control(app: &AppHandle, action: Action, position_ms: Option<u64>) 
         }
         .into());
     }
+    // Stamp the prediction with when the command went out, not when it returned: run_local
+    // waits for the player before reading back, and that wait would otherwise put us behind.
+    let sent_at = now_ms();
     let fresh = tauri::async_runtime::spawn_blocking(move || run_local(cmd))
         .await
         .map_err(|_| "Couldn't control Spotify.".to_string())??;
-    after_command(app, &cur, cmd, fresh);
+    after_command(app, &cur, cmd, fresh, sent_at);
     Ok(())
 }
 
 /// Publishes the result of a command at once instead of waiting for the next poll.
-fn after_command(app: &AppHandle, before: &NowPlaying, cmd: Command, fresh: Option<NowPlaying>) {
-    let now = now_ms();
+fn after_command(app: &AppHandle, before: &NowPlaying, cmd: Command, fresh: Option<NowPlaying>, sent_at: i64) {
+    let now = sent_at;
     let pos_now = if before.playing { before.position_ms + (now - before.updated_at_ms).max(0) } else { before.position_ms };
     let expect = match cmd {
         Command::Toggle => Some(Pending::new(Some(!before.playing), None, !before.playing, now)),
@@ -231,6 +249,54 @@ fn run_local(cmd: Command) -> Result<Option<NowPlaying>, String> {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn run_local(_cmd: Command) -> Result<Option<NowPlaying>, String> {
     Err("Playback controls aren't supported on this system.".into())
+}
+
+/// Reads (`set` = None) or sets the Spotify app's own volume on this computer, 0–100.
+pub async fn volume(set: Option<u8>) -> Result<u8, String> {
+    tauri::async_runtime::spawn_blocking(move || run_volume(set))
+        .await
+        .map_err(|_| "Couldn't reach Spotify.".to_string())?
+}
+
+/// Spotify hasn't opened an audio stream yet (it does on first playback after launch).
+#[cfg_attr(not(windows), allow(dead_code))]
+const NO_AUDIO_SESSION: &str = "Spotify isn't playing sound on this computer yet. Start a song first.";
+
+#[cfg(windows)]
+fn run_volume(set: Option<u8>) -> Result<u8, String> {
+    win::volume(set).map_err(|e| {
+        log::warn!("Spotify volume failed: {e}");
+        "Couldn't change Spotify's volume.".to_string()
+    })?
+}
+
+#[cfg(target_os = "macos")]
+fn run_volume(set: Option<u8>) -> Result<u8, String> {
+    mac::volume(set)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn run_volume(_set: Option<u8>) -> Result<u8, String> {
+    Err("Volume control isn't supported on this system.".into())
+}
+
+/// True for a full image path (or bare file name) of the Spotify desktop app's executable.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn exe_is_spotify(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    name.eq_ignore_ascii_case("spotify.exe")
+}
+
+/// AppleScript that sets Spotify's volume. Only a validated whole percent goes into the script.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_volume_script(percent: u8) -> Option<String> {
+    (percent <= 100).then(|| format!("tell application id \"com.spotify.client\" to set sound volume to {percent}"))
+}
+
+/// Parses AppleScript's `sound volume` reply (an integer 0–100).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_mac_volume(out: &str) -> Option<u8> {
+    out.trim().parse::<u8>().ok().filter(|v| *v <= 100)
 }
 
 /// AppleScript that seeks Spotify. Only a validated, finite, non-negative number is ever
@@ -345,6 +411,94 @@ mod win {
         // Give Spotify a moment to update its session before sampling it.
         std::thread::sleep(std::time::Duration::from_millis(150));
         Ok(Ok(read(&m)?.map(|(np, _)| np)))
+    }
+
+    /// The Spotify app's audio sessions (one per output device it has played to), via Core
+    /// Audio. Each session's `ISimpleAudioVolume` is the per-app level shown in the Volume
+    /// Mixer, independent of the system master volume.
+    fn spotify_sessions() -> windows::core::Result<Vec<windows::Win32::Media::Audio::ISimpleAudioVolume>> {
+        use windows::Win32::Media::Audio::{
+            eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+            MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+        };
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+        let mut out = Vec::new();
+        let mut known: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let endpoints = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            for i in 0..endpoints.GetCount()? {
+                let Ok(device) = endpoints.Item(i) else { continue };
+                let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+                let Ok(sessions) = manager.GetSessionEnumerator() else { continue };
+                for j in 0..sessions.GetCount().unwrap_or(0) {
+                    let Ok(session) = sessions.GetSession(j) else { continue };
+                    let Ok(pid) = session.cast::<IAudioSessionControl2>().and_then(|c| c.GetProcessId()) else {
+                        continue;
+                    };
+                    let spotify = *known.entry(pid).or_insert_with(|| is_spotify_process(pid));
+                    if spotify {
+                        if let Ok(v) = session.cast::<ISimpleAudioVolume>() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn is_spotify_process(pid: u32) -> bool {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // 0 is the system-sounds session.
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = CloseHandle(handle);
+            ok && super::exe_is_spotify(&String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]))
+        }
+    }
+
+    /// Reads or sets Spotify's per-app volume. Setting a level above 0 also unmutes it, so a
+    /// session muted in the Volume Mixer doesn't silently swallow the change.
+    pub fn volume(set: Option<u8>) -> windows::core::Result<Result<u8, String>> {
+        unsafe {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+            // Worker thread of the async runtime: join the multithreaded apartment (no-op if already in it).
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let sessions = spotify_sessions()?;
+        if sessions.is_empty() {
+            return Ok(Err(super::NO_AUDIO_SESSION.into()));
+        }
+        unsafe {
+            if let Some(percent) = set {
+                let level = f32::from(percent) / 100.0;
+                for v in &sessions {
+                    v.SetMasterVolume(level, std::ptr::null())?;
+                    if percent > 0 && v.GetMute()?.as_bool() {
+                        v.SetMute(false, std::ptr::null())?;
+                    }
+                }
+                return Ok(Ok(percent));
+            }
+            // Several sessions (e.g. after switching speakers): report the loudest one.
+            let mut best = 0u8;
+            for v in &sessions {
+                let level = if v.GetMute()?.as_bool() { 0.0 } else { v.GetMasterVolume()? };
+                best = best.max((level * 100.0).round().clamp(0.0, 100.0) as u8);
+            }
+            Ok(Ok(best))
+        }
     }
 
     /// Album art thumbnail as (data: URL, content hash). Capped at 4 MB.
@@ -508,7 +662,10 @@ fn valid_art_url(s: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{mac_seek_script, now_ms, parse_spotify_reply, publish, track_key, valid_art_url, Art, Command, MediaState, NowPlaying};
+    use super::{
+        mac_seek_script, mac_volume_script, now_ms, parse_mac_volume, parse_spotify_reply, publish, track_key,
+        valid_art_url, Art, Command, MediaState, NowPlaying,
+    };
     use base64::Engine;
     // `Command` is our playback command (control.rs); the process builder gets another name.
     use std::process::Command as Process;
@@ -687,6 +844,29 @@ end tell
         }
     }
 
+    const GET_VOLUME: &str = r#"tell application id "com.spotify.client" to get sound volume"#;
+
+    /// Reads or sets Spotify's own `sound volume` (only if it's already running).
+    pub fn volume(set: Option<u8>) -> Result<u8, String> {
+        match osascript(IS_RUNNING) {
+            Ok(v) if v.trim() == "true" => {}
+            Ok(_) => return Err("Spotify isn't open on this computer.".into()),
+            Err(_) => return Err("Couldn't reach Spotify.".into()),
+        }
+        let automation = |e: String| {
+            log::warn!("Spotify AppleScript volume failed: {e}");
+            "Couldn't reach Spotify. Check System Settings → Privacy & Security → Automation.".to_string()
+        };
+        if let Some(percent) = set {
+            let script = mac_volume_script(percent).ok_or("That volume isn't valid.")?;
+            osascript(&script).map_err(automation)?;
+            // Spotify often reads back one less than it was given; report what was asked for.
+            return Ok(percent);
+        }
+        let out = osascript(GET_VOLUME).map_err(automation)?;
+        parse_mac_volume(&out).ok_or_else(|| "Spotify didn't report its volume.".to_string())
+    }
+
     pub fn spawn(app: AppHandle) {
         std::thread::spawn(move || {
             let http = client();
@@ -776,6 +956,36 @@ mod tests {
         assert_eq!(np.album, "");
         assert_eq!(np.position_ms, 1000, "position is clamped to the duration");
         assert!(art.is_none());
+    }
+
+    #[test]
+    fn volume_helpers() {
+        assert!(exe_is_spotify(r"C:\Users\a\AppData\Roaming\Spotify\Spotify.exe"));
+        assert!(exe_is_spotify(r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.2_x64__zpdnekdrzrea0\Spotify.exe"));
+        assert!(exe_is_spotify("SPOTIFY.EXE"));
+        assert!(!exe_is_spotify(r"C:\Spotify\SpotifyWidgetProvider.exe"));
+        assert!(!exe_is_spotify(r"C:\Program Files\Google\Chrome\chrome.exe"));
+        assert!(!exe_is_spotify(""));
+        assert_eq!(
+            mac_volume_script(40).as_deref(),
+            Some("tell application id \"com.spotify.client\" to set sound volume to 40")
+        );
+        assert!(mac_volume_script(101).is_none());
+        assert_eq!(parse_mac_volume("73\n"), Some(73));
+        assert_eq!(parse_mac_volume("0"), Some(0));
+        assert_eq!(parse_mac_volume("101"), None);
+        assert_eq!(parse_mac_volume("missing value"), None);
+    }
+
+    /// Reads (never changes) the real Spotify app's volume. Needs Spotify open and having
+    /// played something: `cargo test -- --ignored reads_local_spotify_volume --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn reads_local_spotify_volume() {
+        let v = win::volume(None).expect("Core Audio call failed");
+        println!("Spotify volume: {v:?}");
+        assert!(v.is_ok_and(|p| p <= 100));
     }
 
     #[test]

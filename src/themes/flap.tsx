@@ -197,7 +197,7 @@ const Tile = memo(function Tile({ ch, w, h, color, delay, seed, animate }: TileP
             width: Math.max(2, w * 0.07),
             height: Math.max(2, h * 0.1),
             transform: 'translateY(-50%)',
-            borderRadius: 1,
+            borderRadius: 0,
             background: '#3a3a3f',
             zIndex: 4,
           }}
@@ -525,7 +525,7 @@ function Flap({ lyrics, track, palette, font, scale, preview = false, overlay: o
             display: 'flex',
             flexDirection: 'column',
             padding: preview ? 6 : 'max(16px, 2cqmin)',
-            borderRadius: preview ? 6 : 16,
+            borderRadius: preview ? 8 : 16,
             background: overlay ? 'rgba(10,10,12,0.72)' : 'linear-gradient(180deg, #121214 0%, #0b0b0d 100%)',
             boxShadow: overlay
               ? 'none'

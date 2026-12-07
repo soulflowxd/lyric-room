@@ -226,7 +226,7 @@ const stack: ThemeDef = {
   id: 'stack',
   name: 'Stack',
   blurb: 'Bold lowercase words that rise into place one by one. Made to sit on top of visualizers.',
-  font: 'Inter Variable',
+  font: 'Allo Sharp',
   palette: {
     bg: '#08080c',
     text: '#ffffff',

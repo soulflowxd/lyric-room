@@ -96,7 +96,18 @@ function Echo({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
             textShadow: shadow,
           }}
         >
-          {before.map((w) => w.text).join(' ')}
+          {/* Fades with each new line rather than blanking out at once. */}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={lineIndex}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: reduce ? 0 : 0.12 }}
+            >
+              {before.map((w) => w.text).join(' ')}
+            </motion.div>
+          </AnimatePresence>
         </div>
 
         <AnimatePresence mode="popLayout" initial={false}>

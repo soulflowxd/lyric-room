@@ -1,6 +1,8 @@
-//! Playback controls (play/pause, next, previous, seek) for whichever source the window is
-//! showing: this computer's Spotify app (`media.rs`) or Spotify on another device through
-//! the Web API (`spotify.rs`). The demo track is driven entirely in the webview.
+//! Playback controls (play/pause, next, previous, seek, volume) for whichever source the
+//! window is showing: this computer's Spotify app (`media.rs`) or Spotify on another device
+//! through the Web API (`spotify.rs`). The demo track is driven entirely in the webview.
+//!
+//! Volume is always Spotify's own level, never the system's master volume.
 
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -56,16 +58,27 @@ pub fn validate(action: Action, position_ms: Option<u64>, duration_ms: i64) -> R
     }
 }
 
-/// At most this many commands per `RATE_WINDOW`, across all sources.
+/// Checks a volume level (whole percent).
+pub fn validate_volume(percent: u8) -> Result<u8, String> {
+    if percent > 100 {
+        return Err("Volume must be between 0 and 100.".into());
+    }
+    Ok(percent)
+}
+
+/// At most this many playback commands per `RATE_WINDOW`, across all sources.
 const RATE_MAX: usize = 5;
+/// Volume reads and changes have their own budget: the UI sends at most one change per
+/// ~150 ms while dragging (only on release for the Web API), plus the odd read.
+const VOLUME_RATE_MAX: usize = 10;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
 
 /// Sliding-window limiter: records `now` and returns true if the command may go ahead.
-fn rate_allow(log: &mut VecDeque<Instant>, now: Instant) -> bool {
+fn rate_allow(log: &mut VecDeque<Instant>, now: Instant, max: usize) -> bool {
     while log.front().is_some_and(|t| now.saturating_duration_since(*t) >= RATE_WINDOW) {
         log.pop_front();
     }
-    if log.len() >= RATE_MAX {
+    if log.len() >= max {
         return false;
     }
     log.push_back(now);
@@ -119,6 +132,7 @@ impl Pending {
 #[derive(Default)]
 pub struct ControlState {
     log: Mutex<VecDeque<Instant>>,
+    volume_log: Mutex<VecDeque<Instant>>,
 }
 
 /// One command for the window's current source. `source` is the source the window is
@@ -131,12 +145,32 @@ pub async fn player_control(
     action: Action,
     position_ms: Option<u64>,
 ) -> Result<(), String> {
-    if !rate_allow(&mut state.log.lock().unwrap(), Instant::now()) {
+    if !rate_allow(&mut state.log.lock().unwrap(), Instant::now(), RATE_MAX) {
         return Err("Too many playback commands. Try again in a moment.".into());
     }
     match source {
         Target::Local => crate::media::control(&app, action, position_ms).await,
         Target::Remote => crate::spotify::control(&app, action, position_ms).await,
+    }
+}
+
+/// Reads (`percent` omitted) or sets Spotify's own volume for the window's current source.
+/// Returns the level now, 0–100. On this computer that is the Spotify app's audio session
+/// (Windows) or its `sound volume` (macOS); elsewhere the playing device's volume.
+#[tauri::command]
+pub async fn player_volume(
+    app: AppHandle,
+    state: tauri::State<'_, ControlState>,
+    source: Target,
+    percent: Option<u8>,
+) -> Result<u8, String> {
+    if !rate_allow(&mut state.volume_log.lock().unwrap(), Instant::now(), VOLUME_RATE_MAX) {
+        return Err("Too many volume changes. Try again in a moment.".into());
+    }
+    let percent = percent.map(validate_volume).transpose()?;
+    match source {
+        Target::Local => crate::media::volume(percent).await,
+        Target::Remote => crate::spotify::volume(&app, percent).await,
     }
 }
 
@@ -176,12 +210,39 @@ mod tests {
         let mut log = VecDeque::new();
         let t0 = Instant::now();
         for i in 0..5 {
-            assert!(rate_allow(&mut log, t0 + Duration::from_millis(i * 10)));
+            assert!(rate_allow(&mut log, t0 + Duration::from_millis(i * 10), RATE_MAX));
         }
-        assert!(!rate_allow(&mut log, t0 + Duration::from_millis(100)));
-        assert!(!rate_allow(&mut log, t0 + Duration::from_millis(999)));
+        assert!(!rate_allow(&mut log, t0 + Duration::from_millis(100), RATE_MAX));
+        assert!(!rate_allow(&mut log, t0 + Duration::from_millis(999), RATE_MAX));
         // The first one has left the window.
-        assert!(rate_allow(&mut log, t0 + Duration::from_millis(1000)));
+        assert!(rate_allow(&mut log, t0 + Duration::from_millis(1000), RATE_MAX));
+    }
+
+    #[test]
+    fn volume_is_a_whole_percent() {
+        assert_eq!(validate_volume(0), Ok(0));
+        assert_eq!(validate_volume(100), Ok(100));
+        assert!(validate_volume(101).is_err());
+        assert!(validate_volume(u8::MAX).is_err());
+        // Over u8, negative and fractional levels don't even deserialize.
+        assert!(serde_json::from_str::<u8>("256").is_err());
+        assert!(serde_json::from_str::<u8>("-1").is_err());
+        assert!(serde_json::from_str::<u8>("50.5").is_err());
+    }
+
+    #[test]
+    fn volume_has_its_own_budget() {
+        // Dragging at one change per 150 ms (under 7 per second) never hits the limit.
+        let mut log = VecDeque::new();
+        let t0 = Instant::now();
+        for i in 0..40 {
+            assert!(rate_allow(&mut log, t0 + Duration::from_millis(i * 150), VOLUME_RATE_MAX));
+        }
+        let mut log = VecDeque::new();
+        for _ in 0..VOLUME_RATE_MAX {
+            assert!(rate_allow(&mut log, t0, VOLUME_RATE_MAX));
+        }
+        assert!(!rate_allow(&mut log, t0, VOLUME_RATE_MAX));
     }
 
     #[test]

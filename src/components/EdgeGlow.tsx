@@ -8,59 +8,100 @@ const EDGE_MASK = [
   'linear-gradient(to bottom, #000, transparent var(--w), transparent calc(100% - var(--w)), #000)',
 ].join(', ')
 
+const RAINBOW = 'conic-gradient(#ff3b5c, #ff9f1c, #ffe14a, #3ddc84, #22d3ee, #4f7cff, #b15cff, #ff3b5c)'
+/** One full turn of the rainbow, at normal loudness. */
+const SPIN_MS = 7000
+
 /**
  * Soft light hugging the window edges, breathing with the bass and flaring on beats.
- * "song" mode uses the song's colours; "rainbow" mode slowly rotates a full spectrum.
+ * "song" mode uses the song's colours; "rainbow" mode slowly rotates a full spectrum around the
+ * frame (paused under prefers-reduced-motion).
  * Purely decorative: pointer-events none, never covers lyrics.
  */
 export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const audio = useAudioRef()
+  const spinRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
+    // Rainbow: an oversized conic layer turned by the compositor (one full turn every ~7 s),
+    // so there is no per-frame gradient repaint and no React re-render.
+    const spin = spinRef.current?.animate([{ rotate: '0turn' }, { rotate: '1turn' }], {
+      duration: SPIN_MS,
+      iterations: Infinity,
+      easing: 'linear',
+    })
+    const applyMotion = () => {
+      if (!spin) return
+      if (mq.matches) spin.pause()
+      else spin.play()
+    }
+    applyMotion()
+    mq.addEventListener('change', applyMotion)
+
     let raf = 0
     let level = 0
-    let angle = 0
-    let prev = performance.now()
-    const tick = (now: number) => {
-      const dt = Math.min(64, now - prev)
-      prev = now
+    let rate = 1
+    const tick = () => {
       const a = audio.current
+      const reduce = mq.matches
       // Smooth toward bass + a beat kick; reduced motion keeps a calm steady glow.
       const target = reduce ? 0.45 : 0.3 + a.bass * 0.5 + a.beat * 0.35
       level += (target - level) * 0.18
-      // Rainbow drifts around the frame, a little faster when the music is loud.
-      if (!reduce) angle = (angle + dt * (0.02 + a.level * 0.05)) % 360
       el.style.setProperty('--g', level.toFixed(3))
-      el.style.setProperty('--a', `${angle.toFixed(1)}deg`)
+      // The rainbow turns a little faster when the music is loud (only nudged on real changes).
+      if (spin && !reduce) {
+        const want = 1 + a.level * 1.5
+        if (Math.abs(want - rate) > 0.05) {
+          rate += (want - rate) * 0.2
+          spin.updatePlaybackRate(rate)
+        }
+      }
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [audio])
+    return () => {
+      cancelAnimationFrame(raf)
+      mq.removeEventListener('change', applyMotion)
+      spin?.cancel()
+    }
+  }, [audio, rainbow])
 
   if (rainbow) {
     return (
       <div
         ref={ref}
         aria-hidden
-        className="pointer-events-none fixed inset-0 z-20"
+        className="pointer-events-none fixed inset-0 z-20 overflow-hidden"
         style={
           {
             '--g': 0.4,
-            '--a': '0deg',
             '--w': 'calc(40px + 72px * var(--g))',
-            background:
-              'conic-gradient(from var(--a), #ff3b5c, #ff9f1c, #ffe14a, #3ddc84, #22d3ee, #4f7cff, #b15cff, #ff3b5c)',
             opacity: 'calc(0.35 + 0.65 * var(--g))',
             WebkitMaskImage: EDGE_MASK,
             maskImage: EDGE_MASK,
           } as React.CSSProperties
         }
-      />
+      >
+        {/* Square big enough to cover the window at any rotation (150vmax > the diagonal), centred. */}
+        <div
+          ref={spinRef}
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            width: '150vmax',
+            height: '150vmax',
+            marginLeft: '-75vmax',
+            marginTop: '-75vmax',
+            background: RAINBOW,
+            willChange: 'rotate',
+          }}
+        />
+      </div>
     )
   }
 

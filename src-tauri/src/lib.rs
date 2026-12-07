@@ -8,22 +8,44 @@ use std::sync::Mutex;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent, Wry,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WindowEvent, Wry,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-/// Window position, size and maximized flag saved before entering overlay mode.
+/// Window position, size and maximized flag saved before entering overlay or miniplayer mode.
 type SavedGeometry = (PhysicalPosition<i32>, PhysicalSize<u32>, bool);
 
-#[derive(Default)]
-struct OverlayState {
-    on: Mutex<bool>,
-    /// Window geometry (position, size, was-maximized) to restore when leaving overlay mode.
-    saved: Mutex<Option<SavedGeometry>>,
-    check: Mutex<Option<CheckMenuItem<Wry>>>,
+/// How the main window is shown. Overlay and miniplayer each replace the normal window,
+/// so at most one is on; switching between them goes back through normal.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum View {
+    #[default]
+    Normal,
+    /// Full-screen, transparent, click-through, over other apps.
+    Overlay,
+    /// A small always-on-top card in the corner.
+    Mini,
 }
 
-fn enter_overlay(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
+#[derive(Default)]
+struct ViewState {
+    view: Mutex<View>,
+    /// Window geometry (position, size, was-maximized) to restore when going back to normal.
+    saved: Mutex<Option<SavedGeometry>>,
+    overlay_check: Mutex<Option<CheckMenuItem<Wry>>>,
+    mini_check: Mutex<Option<CheckMenuItem<Wry>>>,
+}
+
+/// Normal window limits, as in tauri.conf.json.
+const MIN_W: f64 = 640.0;
+const MIN_H: f64 = 320.0;
+/// Miniplayer card size and its gap from the screen edge, in logical pixels.
+const MINI_W: f64 = 400.0;
+const MINI_H: f64 = 144.0;
+const MINI_MARGIN: f64 = 24.0;
+
+/// Turns a minimized or maximized window into a plain one and returns its geometry to restore later.
+fn save_geometry(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
     // A minimized window reports (-32000, -32000); restore first so we save a real position.
     if win.is_minimized()? {
         win.unminimize()?;
@@ -32,7 +54,11 @@ fn enter_overlay(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
     if maximized {
         win.unmaximize()?;
     }
-    let saved = (win.outer_position()?, win.outer_size()?, maximized);
+    Ok((win.outer_position()?, win.outer_size()?, maximized))
+}
+
+fn enter_overlay(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
+    let saved = save_geometry(win)?;
     if let Some(mon) = win.current_monitor()? {
         win.set_position(*mon.position())?;
         win.set_size(*mon.size())?;
@@ -48,12 +74,39 @@ fn enter_overlay(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
     Ok(saved)
 }
 
-/// Best effort: each step is attempted even if an earlier one fails, so we never strand the user.
-fn leave_overlay(win: &tauri::WebviewWindow, saved: Option<SavedGeometry>) {
+fn enter_mini(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
+    let saved = save_geometry(win)?;
+    win.set_min_size(None::<LogicalSize<f64>>)?;
+    win.set_resizable(false)?;
+    // The card draws its own rounded edge; the system shadow would outline the square window.
+    win.set_shadow(false)?;
+    win.set_size(LogicalSize::new(MINI_W, MINI_H))?;
+    // Bottom-right of the screen the window is on, clear of the taskbar or Dock.
+    if let Some(mon) = win.current_monitor()? {
+        let area = mon.work_area();
+        let scale = mon.scale_factor();
+        let w = (MINI_W * scale).round() as i32;
+        let h = (MINI_H * scale).round() as i32;
+        let m = (MINI_MARGIN * scale).round() as i32;
+        let x = area.position.x + area.size.width as i32 - w - m;
+        let y = area.position.y + area.size.height as i32 - h - m;
+        win.set_position(PhysicalPosition::new(x, y))?;
+    }
+    win.set_always_on_top(true)?;
+    win.show()?;
+    Ok(saved)
+}
+
+/// Back to the normal window. Best effort: each step is attempted even if an earlier one fails,
+/// so we never strand the user.
+fn leave_view(win: &tauri::WebviewWindow, saved: Option<SavedGeometry>) {
+    let _ = win.unminimize();
     let _ = win.set_ignore_cursor_events(false);
     let _ = win.set_always_on_top(false);
     let _ = win.set_skip_taskbar(false);
     let _ = win.set_shadow(true);
+    let _ = win.set_resizable(true);
+    let _ = win.set_min_size(Some(LogicalSize::new(MIN_W, MIN_H)));
     if let Some((pos, size, maximized)) = saved {
         let _ = win.set_position(pos);
         let _ = win.set_size(size);
@@ -61,57 +114,102 @@ fn leave_overlay(win: &tauri::WebviewWindow, saved: Option<SavedGeometry>) {
             let _ = win.maximize();
         }
     }
+    ensure_on_screen(win);
     let _ = win.show();
     let _ = win.set_focus();
 }
 
-fn apply_overlay(app: &AppHandle, on: bool) -> tauri::Result<()> {
+/// Centres the window if its title area isn't on any screen (a monitor was unplugged or the
+/// layout changed), so a frameless window can't end up out of reach.
+fn ensure_on_screen(win: &tauri::WebviewWindow) {
+    let (Ok(pos), Ok(size), Ok(monitors)) = (win.outer_position(), win.outer_size(), win.available_monitors()) else {
+        return;
+    };
+    // The top strip, where the user grabs the window.
+    let (x0, x1, y0, y1) = (pos.x, pos.x + size.width as i32, pos.y, pos.y + 48);
+    let visible = monitors.iter().any(|m| {
+        let (mx, my) = (m.position().x, m.position().y);
+        let (mw, mh) = (m.size().width as i32, m.size().height as i32);
+        x0.max(mx) + 64 <= x1.min(mx + mw) && y0.max(my) < y1.min(my + mh)
+    });
+    if !visible && !monitors.is_empty() {
+        let _ = win.center();
+    }
+}
+
+fn apply_view(app: &AppHandle, target: View) -> tauri::Result<()> {
     let Some(win) = app.get_webview_window("main") else { return Ok(()) };
-    let st = app.state::<OverlayState>();
-    if *st.on.lock().unwrap() == on {
+    let st = app.state::<ViewState>();
+    let current = *st.view.lock().unwrap();
+    if current == target {
         return Ok(());
     }
-    if on {
-        match enter_overlay(&win) {
+    if current != View::Normal {
+        let saved = st.saved.lock().unwrap().take();
+        leave_view(&win, saved);
+    }
+    let mut result = Ok(());
+    let mut now = target;
+    if target != View::Normal {
+        let entered = if target == View::Overlay { enter_overlay(&win) } else { enter_mini(&win) };
+        match entered {
             Ok(saved) => *st.saved.lock().unwrap() = Some(saved),
             Err(e) => {
                 // Roll back to a normal, clickable window.
-                leave_overlay(&win, None);
-                return Err(e);
+                leave_view(&win, None);
+                now = View::Normal;
+                result = Err(e);
             }
         }
-    } else {
-        let saved = st.saved.lock().unwrap().take();
-        leave_overlay(&win, saved);
     }
-    *st.on.lock().unwrap() = on;
-    if let Some(check) = st.check.lock().unwrap().as_ref() {
-        let _ = check.set_checked(on);
+    *st.view.lock().unwrap() = now;
+    if let Some(check) = st.overlay_check.lock().unwrap().as_ref() {
+        let _ = check.set_checked(now == View::Overlay);
     }
-    app.emit("overlay-changed", on)?;
-    Ok(())
+    if let Some(check) = st.mini_check.lock().unwrap().as_ref() {
+        let _ = check.set_checked(now == View::Mini);
+    }
+    app.emit("overlay-changed", now == View::Overlay)?;
+    app.emit("mini-changed", now == View::Mini)?;
+    result
+}
+
+fn current_view(app: &AppHandle) -> View {
+    *app.state::<ViewState>().view.lock().unwrap()
 }
 
 #[tauri::command]
 fn set_overlay(app: AppHandle, on: bool) -> Result<(), String> {
-    apply_overlay(&app, on).map_err(|e| e.to_string())
+    apply_view(&app, if on { View::Overlay } else { View::Normal }).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_overlay(state: tauri::State<'_, OverlayState>) -> bool {
-    *state.on.lock().unwrap()
+fn get_overlay(app: AppHandle) -> bool {
+    current_view(&app) == View::Overlay
 }
 
-fn toggle_overlay(app: &AppHandle) {
-    let on = *app.state::<OverlayState>().on.lock().unwrap();
-    if let Err(e) = apply_overlay(app, !on) {
-        log::warn!("overlay toggle failed: {e}");
+#[tauri::command]
+fn set_mini(app: AppHandle, on: bool) -> Result<(), String> {
+    apply_view(&app, if on { View::Mini } else { View::Normal }).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_mini(app: AppHandle) -> bool {
+    current_view(&app) == View::Mini
+}
+
+/// Turns `view` on, or back to normal if it's already on.
+fn toggle_view(app: &AppHandle, view: View) {
+    let target = if current_view(app) == view { View::Normal } else { view };
+    if let Err(e) = apply_view(app, target) {
+        log::warn!("window mode change failed: {e}");
     }
 }
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
+        ensure_on_screen(&w);
         let _ = w.show();
         let _ = w.set_focus();
     }
@@ -126,16 +224,22 @@ const OVERLAY_MODS: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
 const OVERLAY_KEYS: &str = "Cmd+Shift+L";
 #[cfg(not(target_os = "macos"))]
 const OVERLAY_KEYS: &str = "Ctrl+Shift+L";
+/// Miniplayer toggle: Cmd+Shift+M on macOS, Ctrl+Shift+M elsewhere (same modifiers as the overlay).
+#[cfg(target_os = "macos")]
+const MINI_KEYS: &str = "Cmd+Shift+M";
+#[cfg(not(target_os = "macos"))]
+const MINI_KEYS: &str = "Ctrl+Shift+M";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let overlay_shortcut = Shortcut::new(Some(OVERLAY_MODS), Code::KeyL);
+    let mini_shortcut = Shortcut::new(Some(OVERLAY_MODS), Code::KeyM);
 
     tauri::Builder::default()
         // Must be the first plugin: a second launch hands over to the running copy and exits.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // Leave overlay mode first, otherwise the window comes back click-through and unusable.
-            let _ = apply_overlay(app, false);
+            // Back to the normal window first, otherwise it may come back click-through or tiny.
+            let _ = apply_view(app, View::Normal);
             show_main(app);
         }))
         // Used from Rust only (to open the Spotify sign-in page); no opener permissions are granted to the webview.
@@ -143,14 +247,19 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, sc, ev| {
-                    if sc == &overlay_shortcut && ev.state() == ShortcutState::Pressed {
-                        toggle_overlay(app);
+                    if ev.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if sc == &overlay_shortcut {
+                        toggle_view(app, View::Overlay);
+                    } else if sc == &mini_shortcut {
+                        toggle_view(app, View::Mini);
                     }
                 })
                 .build(),
         )
         .manage(media::MediaState::default())
-        .manage(OverlayState::default())
+        .manage(ViewState::default())
         .manage(audio::AudioState::default())
         .manage(spotify::SpotifyState::default())
         .manage(control::ControlState::default())
@@ -158,12 +267,15 @@ pub fn run() {
             media::get_now_playing,
             set_overlay,
             get_overlay,
+            set_mini,
+            get_mini,
             audio::set_audio_capture,
             spotify::spotify_snapshot,
             spotify::spotify_connect,
             spotify::spotify_cancel_connect,
             spotify::spotify_disconnect,
             control::player_control,
+            control::player_volume,
             screens::screens_info,
             screens::open_second_screen,
             screens::close_second_screen
@@ -193,13 +305,19 @@ pub fn run() {
             if let Err(e) = app.global_shortcut().register(overlay_shortcut) {
                 log::warn!("could not register {OVERLAY_KEYS}: {e}");
             }
+            if let Err(e) = app.global_shortcut().register(mini_shortcut) {
+                log::warn!("could not register {MINI_KEYS}: {e}");
+            }
 
             let show = MenuItem::with_id(app, "show", "Show Lyric Room", true, None::<&str>)?;
             let overlay_label = format!("Overlay on desktop ({OVERLAY_KEYS})");
             let overlay = CheckMenuItem::with_id(app, "overlay", overlay_label, true, false, None::<&str>)?;
+            let mini_label = format!("Miniplayer ({MINI_KEYS})");
+            let mini = CheckMenuItem::with_id(app, "mini", mini_label, true, false, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &overlay, &quit])?;
-            *app.state::<OverlayState>().check.lock().unwrap() = Some(overlay);
+            let menu = Menu::with_items(app, &[&show, &mini, &overlay, &quit])?;
+            *app.state::<ViewState>().overlay_check.lock().unwrap() = Some(overlay);
+            *app.state::<ViewState>().mini_check.lock().unwrap() = Some(mini);
 
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -208,10 +326,11 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "show" => {
-                        let _ = apply_overlay(app, false);
+                        let _ = apply_view(app, View::Normal);
                         show_main(app);
                     }
-                    "overlay" => toggle_overlay(app),
+                    "overlay" => toggle_view(app, View::Overlay),
+                    "mini" => toggle_view(app, View::Mini),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -234,7 +353,7 @@ pub fn run() {
             // Clicking the Dock icon brings back a window that was closed to the menu bar.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {
-                let _ = apply_overlay(_app, false);
+                let _ = apply_view(_app, View::Normal);
                 show_main(_app);
             }
         });

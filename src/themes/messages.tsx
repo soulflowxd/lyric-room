@@ -1,5 +1,5 @@
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useClock, useLyricCursor, useNow } from '../lib/clock'
 import { chatSides as computeSides, rng, songSeed, type Side } from '../lib/chat'
 import { useSeekLine, type SeekLineProps } from '../lib/seekLine'
@@ -16,6 +16,9 @@ const RECEIVED_FG = '#ffffff'
 const CARD_FOOTER = '#2c2c2e'
 const PAY_BG = '#1c1c1e'
 const SPRING = { type: 'spring', stiffness: 420, damping: 32 } as const
+// Lively mode: a quick send-style pop for new bubbles, and the stack/bubble growth on SPRING.
+const POP = { type: 'spring', stiffness: 560, damping: 28 } as const
+const WORD_IN = { type: 'spring', duration: 0.32, bounce: 0, delay: 0.04 } as const
 
 // ---------- deterministic helpers ----------
 
@@ -118,6 +121,39 @@ function useCountUp(target: number, run: boolean): number {
   return run ? v : target
 }
 
+/** Words of the line reached at time t (at least one, so a new bubble is never empty). */
+function wordsReached(line: Line, t: number): number {
+  let n = 0
+  while (n < line.words.length && line.words[n].start <= t) n++
+  return Math.max(1, n)
+}
+
+/**
+ * How many words of the line have been "typed" so far. Ticks per frame while live but
+ * re-renders only when the count changes, i.e. once per sung word.
+ */
+function useTypedCount(line: Line, live: boolean): number {
+  const getTime = useClock()
+  const total = line.words.length
+  const [count, setCount] = useState(() => (live ? wordsReached(line, getTime()) : total))
+  useEffect(() => {
+    if (!live) return
+    let raf = 0
+    let last = -1
+    const tick = () => {
+      const n = wordsReached(line, getTime())
+      if (n !== last) {
+        last = n
+        setCount(n)
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [getTime, line, live])
+  return live ? count : total
+}
+
 // ---------- pieces ----------
 
 /** Words fade from 55% to full as they are sung. Only the live bubble ticks per frame. */
@@ -200,8 +236,7 @@ function Header({ title, artUrl, preview, transparent }: { title: string; artUrl
         alignItems: 'center',
         justifyContent: 'center',
         gap: preview ? '0.4em' : '0.25em',
-        background: transparent ? 'transparent' : 'rgba(30,30,32,0.72)',
-        backdropFilter: transparent ? undefined : 'blur(20px) saturate(1.6)',
+        background: transparent ? 'transparent' : '#1e1e20',
         borderBottom: transparent ? 'none' : '1px solid rgba(255,255,255,0.12)',
         textShadow: transparent ? '0 1px 8px rgba(0,0,0,0.7)' : undefined,
         zIndex: 2,
@@ -295,6 +330,115 @@ function MapArt({ seed, animatePin, reduce }: { seed: number; animatePin: boolea
 
 type Entry = { i: number; line: Line; side: Side; kind: Kind }
 
+// ---------- lively mode ----------
+
+/** Lively mode only: lets a piece glide with the stack instead of jumping when it moves. */
+function Slide({ on, children }: { on: boolean; children: ReactNode }) {
+  if (!on) return <>{children}</>
+  return (
+    <motion.div layout="position" transition={SPRING} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+      {children}
+    </motion.div>
+  )
+}
+
+/** The bubble tail as its own layout node, so it rides the growing bubble's corner without stretching. */
+function LayoutTail({ side, color }: { side: Side; color: string }) {
+  return (
+    <motion.div
+      layout
+      transition={SPRING}
+      aria-hidden
+      style={{ position: 'absolute', bottom: 0, [side ? 'right' : 'left']: '-0.32em', width: '0.7em', height: '1.05em' }}
+    >
+      <svg
+        viewBox="0 0 12 18"
+        style={{ display: 'block', width: '100%', height: '100%', overflow: 'visible', transform: side ? undefined : 'scaleX(-1)' }}
+      >
+        <path d="M0 0 C0 9 3 15 12 18 C6 18.4 2 17.2 -3 14.5 L-3 0 Z" fill={color} />
+      </svg>
+    </motion.div>
+  )
+}
+
+/**
+ * Lively text bubble: pops in small like a sent message, then types itself in word by word as
+ * the words are sung, growing (layout animation) to fit. It stays the same component after its
+ * line ends, so it keeps gliding with the stack. Only the live one re-renders, once per word.
+ */
+function LivelyTextBubble({
+  e,
+  palette,
+  tail,
+  live,
+  isNew,
+  seek,
+}: {
+  e: Entry
+  palette: Palette
+  tail: boolean
+  live: boolean
+  isNew: boolean
+  seek: SeekLineProps
+}) {
+  const sent = e.side === 1
+  const bg = sent ? palette.highlight : palette.accent
+  const count = useTypedCount(e.line, live)
+  const ref = useRef<HTMLDivElement>(null)
+  // Motion only keeps pixel radii round while a box resizes, so 1.05em is turned into px here.
+  // Read on first layout and whenever the bubble resizes (new word, window or size change).
+  const [radius, setRadius] = useState<number | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const ro = new ResizeObserver(() => {
+      const px = Math.round(parseFloat(getComputedStyle(el).fontSize) * 1.05 * 10) / 10
+      if (Number.isFinite(px)) setRadius((r) => (r === px ? r : px))
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const words = e.line.words
+  return (
+    <motion.div
+      {...seek}
+      ref={ref}
+      dir="auto"
+      layout
+      initial={isNew ? { opacity: 0, scale: 0.97, y: 8 } : false}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      transition={{ ...POP, layout: SPRING }}
+      style={{
+        position: 'relative',
+        alignSelf: sent ? 'flex-end' : 'flex-start',
+        maxWidth: '74%',
+        originX: sent ? 1 : 0,
+        originY: 1,
+        padding: '0.42em 0.75em 0.46em',
+        borderRadius: radius ?? '1.05em',
+        background: bg,
+        color: sent ? '#fff' : RECEIVED_FG,
+        lineHeight: 1.3,
+        overflowWrap: 'anywhere',
+      }}
+    >
+      {/* Its own layout node so the text is counter-scaled while the bubble grows. */}
+      <motion.span layout="position" transition={SPRING} style={{ display: 'block' }}>
+        {words.length === 0
+          ? e.line.text
+          : words.slice(0, count).map((w, i) => (
+              <motion.span key={i} initial={live ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={WORD_IN}>
+                {w.text}
+                {i < count - 1 ? ' ' : ''}
+              </motion.span>
+            ))}
+      </motion.span>
+      {tail && <LayoutTail side={e.side} color={bg} />}
+    </motion.div>
+  )
+}
+
 function Bubble({
   e,
   palette,
@@ -304,6 +448,7 @@ function Bubble({
   preview,
   reduce,
   seek,
+  lively = false,
 }: {
   e: Entry
   palette: Palette
@@ -313,7 +458,9 @@ function Bubble({
   preview: boolean
   reduce: boolean
   seek: SeekLineProps
+  lively?: boolean
 }) {
+  if (lively && e.kind === 'text') return <LivelyTextBubble e={e} palette={palette} tail={tail} live={live} isNew={isNew} seek={seek} />
   const sent = e.side === 1
   const sentBg = palette.highlight
   const recvBg = palette.accent
@@ -359,6 +506,7 @@ function Bubble({
     tailColor = sent ? sentBg : recvBg
     body = (
       <div
+        dir="auto"
         style={{
           padding: '0.42em 0.75em 0.46em',
           borderRadius: '1.05em',
@@ -461,11 +609,29 @@ function Typing({ side, palette, preview, reduce }: { side: Side; palette: Palet
   )
 }
 
-function Receipt({ label, time, palette }: { label: string; time: string | null; palette: Palette }) {
+/**
+ * Where in the song a message landed, on its own line under the bubble like iMessage:
+ * right-aligned under sent bubbles, and under received ones lined up with the bubble's text.
+ * With a label it doubles as the read receipt ("Delivered", or "Read 1:23").
+ */
+function TimeBelow({ ms, side, palette, label }: { ms: number | null; side: Side; palette: Palette; label?: string }) {
   return (
-    <div style={{ alignSelf: 'flex-end', fontSize: '0.62em', color: palette.secondary, padding: '0.15em 0.3em 0' }}>
-      <span style={{ fontWeight: 600 }}>{label}</span>
-      {time && ` ${time}`}
+    <div
+      style={{
+        alignSelf: side ? 'flex-end' : 'flex-start',
+        // Indent matches the text bubble's side padding (0.75em) so it starts under the text.
+        padding: side ? '4px 0 0' : '4px 0 0 0.75em',
+        lineHeight: 1.2,
+        color: palette.secondary,
+        fontVariantNumeric: 'tabular-nums',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      <span style={{ fontSize: '0.72em' }}>
+        {label && <span style={{ fontWeight: 600 }}>{label}</span>}
+        {label && ms !== null && ' '}
+        {ms !== null && songTime(ms)}
+      </span>
     </div>
   )
 }
@@ -479,10 +645,13 @@ function Stamp({ time, palette }: { time: string; palette: Palette }) {
   )
 }
 
-/** Song position as m:ss. */
+/** Song position as m:ss, or h:mm:ss past an hour. */
 const songTime = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`
 }
 
 /** A new "conversation" starts after an instrumental break or a long pause between lines. */
@@ -492,9 +661,16 @@ const STAMP_GAP_MS = 15_000
 
 const MAX_MESSAGES = 30
 
-function Messages({ lyrics, track, palette, font, scale, preview = false }: ThemeProps) {
+/** Lively mode groups every moving piece so a bubble growing mid-line moves the whole stack. */
+function MaybeLayoutGroup({ on, children }: { on: boolean; children: ReactNode }) {
+  return on ? <LayoutGroup>{children}</LayoutGroup> : <>{children}</>
+}
+
+function Messages({ lyrics, track, palette, font, scale, preview = false, motionLevel = 'lively' }: ThemeProps) {
   const { lineIndex } = useLyricCursor(lyrics)
   const reduce = !!useReducedMotion()
+  // Calm is the original thread. Thumbnails, reduced motion and unsynced lyrics always get calm.
+  const lively = motionLevel === 'lively' && !preview && !reduce && lyrics.synced
   const sides = useMemo(() => computeSides(lyrics.lines), [lyrics])
   const kinds = useMemo(() => computeKinds(lyrics.lines), [lyrics])
   const { show: typing, next } = useTypingVisible(lyrics, lineIndex)
@@ -510,17 +686,20 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
   }
   const shown = entries.slice(-MAX_MESSAGES)
   const typingSide = (sides[next] ?? 0) as Side
+  // Per-message song times need synced lyrics, and are too small to read in gallery thumbnails.
+  const showTimes = lyrics.synced && !preview
 
-  // Read receipt under the latest sent message.
+  // Read receipt, like iMessage: only the most recent sent message gets one, in place of its time.
+  // "Delivered" while it's still the line being sung, then "Read" at the song time the next line started.
   let lastSent = -1
   for (let k = shown.length - 1; k >= 0; k--)
     if (shown[k].side === 1) {
       lastSent = k
       break
     }
-  // "Read" carries the song time the reply came in, like iMessage's "Read 9:41 PM".
-  const reply = lastSent >= 0 ? shown.slice(lastSent + 1).find((e) => e.side === 0) : undefined
-  const receipt = lastSent < 0 ? null : reply ? { label: 'Read', time: lyrics.synced ? songTime(reply.line.start) : null } : { label: 'Delivered', time: null }
+  const lastSentE = lastSent >= 0 ? shown[lastSent] : undefined
+  const readAt = lastSentE && lastSentE.i < lineIndex ? (lyrics.lines[lastSentE.i + 1]?.start ?? null) : null
+  const receipt = !lastSentE ? null : readAt !== null ? { label: 'Read', ms: readAt } : { label: 'Delivered', ms: null }
 
   // Unsynced lyrics: static thread you can scroll from the top.
   useEffect(() => {
@@ -558,10 +737,18 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
           flexDirection: 'column',
           // Bottom-anchored like a chat: newest stays just above the bottom edge.
           justifyContent: lyrics.synced ? 'flex-end' : 'flex-start',
-          padding: preview ? '0.4em 0.6em 0.5em' : '1em max(1em, 4cqw) 24px',
+          padding: preview ? '0.4em 0.6em 0.5em' : lively ? '1em max(1em, 4cqw) max(24px, 28cqh)' : '1em max(1em, 4cqw) 24px',
+          // Lively: the newest message sits around the middle and older ones fade out toward the top.
+          ...(lively && {
+            maskImage: 'linear-gradient(to bottom, transparent 0%, #000 35%)',
+            WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, #000 35%)',
+          }),
         }}
       >
-        <Stamp time={lyrics.synced && shown.length ? songTime(shown[0].line.start) : '0:00'} palette={palette} />
+        <MaybeLayoutGroup on={lively}>
+        <Slide on={lively}>
+          <Stamp time={lyrics.synced && shown.length ? songTime(shown[0].line.start) : '0:00'} palette={palette} />
+        </Slide>
 
         {shown.map((e, k) => {
           const nextE = shown[k + 1]
@@ -576,8 +763,21 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
             !!prevE &&
             (lyrics.lines.slice(prevE.i + 1, e.i).some((l) => l.gap) || e.line.start - prevE.line.start > STAMP_GAP_MS)
           return (
-            <div key={e.i} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, paddingBottom: gapAfter ? '0.5em' : '0.12em' }}>
-              {stamp && <Stamp time={songTime(e.line.start)} palette={palette} />}
+            <div
+              key={e.i}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flexShrink: 0,
+                // With a time under every bubble, leave 8px before the next one (16px when the sender changes).
+                paddingBottom: showTimes ? (gapAfter ? '16px' : '8px') : gapAfter ? '0.5em' : '0.12em',
+              }}
+            >
+              {stamp && (
+                <Slide on={lively}>
+                  <Stamp time={songTime(e.line.start)} palette={palette} />
+                </Slide>
+              )}
               <Bubble
                 e={e}
                 palette={palette}
@@ -587,8 +787,17 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
                 preview={preview}
                 reduce={reduce}
                 seek={seekLine(e.i)}
+                lively={lively}
               />
-              {k === lastSent && receipt && <Receipt label={receipt.label} time={receipt.time} palette={palette} />}
+              {showTimes && (
+                <Slide on={lively}>
+                  {k === lastSent && receipt ? (
+                    <TimeBelow ms={receipt.ms} label={receipt.label} side={e.side} palette={palette} />
+                  ) : (
+                    <TimeBelow ms={e.line.start} side={e.side} palette={palette} />
+                  )}
+                </Slide>
+              )}
             </div>
           )
         })}
@@ -600,6 +809,7 @@ function Messages({ lyrics, track, palette, font, scale, preview = false }: Them
             </div>
           )}
         </AnimatePresence>
+        </MaybeLayoutGroup>
       </div>
     </div>
     </div>
@@ -610,7 +820,7 @@ const messages: ThemeDef = {
   id: 'messages',
   name: 'Messages',
   blurb: 'The song as a phone message thread, with shared-location and payment cards.',
-  font: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter Variable', system-ui, sans-serif",
+  font: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Allo Sharp', system-ui, sans-serif",
   palette: {
     bg: '#000000',
     text: '#ffffff',

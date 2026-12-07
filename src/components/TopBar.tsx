@@ -9,9 +9,10 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleHelp,
   Clock,
+  Layers,
   Copy,
-  LayoutGrid,
   Maximize2,
   Minus,
   MonitorUp,
@@ -23,13 +24,14 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
+import { FontPicker } from './FontPicker'
 import { RECONNECT_TEXT } from '../lib/control'
-import { credentialStoreName, desktop, overlayShortcut } from '../lib/desktop'
+import { credentialStoreName, desktop, miniShortcut, overlayShortcut } from '../lib/desktop'
+import { showTour } from '../lib/onboarding'
 import { monitorLabel, secondScreen, useSecondScreen } from '../lib/screen'
 import { useActiveSource } from '../lib/player'
 import {
   clampRemoteSync,
-  FONTS,
   REMOTE_SYNC_LIMIT_MS,
   REMOTE_SYNC_STEP_MS,
   type CustomColors,
@@ -37,20 +39,38 @@ import {
 } from '../lib/settings'
 import { isValidClientId, SPOTIFY_REDIRECT_URI, type SpotifyRemote } from '../lib/spotify'
 import type { Palette } from '../lib/types'
+import { IslandPanel } from './StyleIsland'
 
 /** Spring for the pill ⇄ library morph: quick, with a touch of overshoot like the iPhone island. */
 const ISLAND_SPRING = { type: 'spring', stiffness: 380, damping: 32, mass: 0.9 } as const
 
-function IconButton({ label, onClick, children, danger }: { label: string; onClick?: () => void; children: ReactNode; danger?: boolean }) {
+function IconButton({
+  label,
+  onClick,
+  children,
+  danger,
+  tour,
+  wideOnly,
+}: {
+  label: string
+  onClick?: () => void
+  children: ReactNode
+  danger?: boolean
+  tour?: string
+  /** Hide on narrow windows (under 768px) so the header never overflows. */
+  wideOnly?: boolean
+}) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger asChild>
         <button
           type="button"
           aria-label={label}
+          data-tour={tour}
           onClick={onClick}
           className={clsx(
-            'press grid size-8 place-items-center rounded-lg text-white/80 outline-none',
+            'press size-8 place-items-center rounded-lg text-white/80 outline-none',
+            wideOnly ? 'hidden md:grid' : 'grid',
             'hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60',
             danger && 'hover:bg-red-500/80',
           )}
@@ -75,6 +95,7 @@ function Panel({
   width = 'w-72',
   open,
   onOpenChange,
+  tour,
 }: {
   label: string
   icon: ReactNode
@@ -84,6 +105,8 @@ function Panel({
   width?: string
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** `data-tour` target for the onboarding walkthrough. */
+  tour?: string
 }) {
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
@@ -93,6 +116,7 @@ function Panel({
             <button
               type="button"
               aria-label={label}
+              data-tour={tour}
               className="press grid size-8 place-items-center rounded-lg text-white/80 outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15"
             >
               {icon}
@@ -134,7 +158,7 @@ function ColorRow({ label, value, onChange }: { label: string; value: string; on
         type="color"
         value={toHex(value)}
         onChange={(e) => onChange(e.target.value)}
-        className="h-8 w-16 cursor-pointer rounded-md border border-white/15 bg-transparent"
+        className="h-8 w-16 cursor-pointer rounded-lg border border-white/15 bg-transparent"
       />
     </label>
   )
@@ -164,6 +188,8 @@ type Props = {
   offset: number
   onOffset: (ms: number) => void
   gallery: ReactNode
+  /** Playback controls, shown between the song title and the style pill. */
+  transport?: ReactNode
   galleryOpen: boolean
   onGalleryOpen: (open: boolean) => void
   spotify: SpotifyRemote
@@ -410,6 +436,7 @@ function ScreenPanel() {
             type="button"
             aria-label={`${SCREEN_LABEL} (desktop app only)`}
             aria-disabled
+            data-tour="screen2"
             className="grid size-8 cursor-not-allowed place-items-center rounded-lg text-white/40 outline-none focus-visible:ring-2 focus-visible:ring-white/60"
           >
             <MonitorUp className="size-4" />
@@ -434,6 +461,7 @@ function ScreenPanel() {
   return (
     <Panel
       label={SCREEN_LABEL}
+      tour="screen2"
       icon={<MonitorUp className="size-4" />}
       width="w-80"
       open={open}
@@ -540,9 +568,18 @@ export function TopBar(p: Props) {
           p.visible ? 'opacity-100' : 'pointer-events-none opacity-0',
         )}
       >
-        {/* Now playing */}
-        <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2 pl-2">
-          <div data-tauri-drag-region className="min-w-0 text-sm leading-tight">
+        {/* Now playing + playback. A size container, so the controls drop parts by the room they
+            actually get (seek bar first, then times); the title truncates before anything else.
+            The min width keeps prev / play / next clear of the style pill. */}
+        <div
+          data-tauri-drag-region
+          className={clsx(
+            '@container flex flex-1 items-center gap-2 pl-2',
+            // The second screen can be as narrow as 320px: there the controls only show from 768px up.
+            !p.transport ? 'min-w-0' : p.secondScreen ? 'min-w-0 md:min-w-30' : 'min-w-30',
+          )}
+        >
+          <div data-tauri-drag-region data-tour="song" className="min-w-0 flex-1 text-sm leading-tight">
             <div data-tauri-drag-region className="truncate font-medium text-white">
               {p.title}
             </div>
@@ -550,24 +587,26 @@ export function TopBar(p: Props) {
               {p.subtitle}
             </div>
           </div>
+          {p.transport && <div className={p.secondScreen ? 'hidden md:contents' : 'contents'}>{p.transport}</div>}
         </div>
 
         {/* Theme switcher. Opening the library morphs this pill into the pop-up (shared layoutId),
             like a Dynamic Island; while it's open an invisible copy holds the pill's place. */}
         {p.galleryOpen ? (
           <div aria-hidden className="invisible flex items-center gap-1 p-1">
-            <div className="size-8" />
+            <div className="hidden size-8 md:block" />
             <div className="min-w-24 px-2 py-1 text-sm font-medium">{p.themeName}</div>
-            <div className="size-8" />
+            <div className="hidden size-8 md:block" />
           </div>
         ) : (
           <motion.div
             layoutId="style-island"
+            data-tour="styles"
             transition={ISLAND_SPRING}
             style={{ borderRadius: 12 }}
-            className="flex items-center gap-1 bg-black/40 p-1 backdrop-blur-md"
+            className="flex items-center gap-1 p-1"
           >
-            <IconButton label="Previous style (←)" onClick={p.onPrevTheme}>
+            <IconButton label="Previous style (←)" onClick={p.onPrevTheme} wideOnly>
               <ChevronLeft className="size-4" />
             </IconButton>
             <button
@@ -579,7 +618,7 @@ export function TopBar(p: Props) {
             >
               {p.themeName}
             </button>
-            <IconButton label="Next style (→)" onClick={p.onNextTheme}>
+            <IconButton label="Next style (→)" onClick={p.onNextTheme} wideOnly>
               <ChevronRight className="size-4" />
             </IconButton>
           </motion.div>
@@ -588,9 +627,6 @@ export function TopBar(p: Props) {
         <div className="flex flex-1 items-center justify-end gap-1">
           {/* Style library pop-up: grows out of the style pill; click anywhere outside or Esc closes it. */}
           <Dialog.Root open={p.galleryOpen} onOpenChange={p.onGalleryOpen}>
-            <IconButton label="Styles & visualizers" onClick={() => p.onGalleryOpen(true)}>
-              <LayoutGrid className="size-4" />
-            </IconButton>
             <Dialog.Portal forceMount>
               <AnimatePresence>
                 {p.galleryOpen && (
@@ -601,11 +637,11 @@ export function TopBar(p: Props) {
                 )}
                 {p.galleryOpen && (
                   <Dialog.Content forceMount asChild aria-describedby={undefined} key="island">
-                    <motion.div
+                    <IslandPanel
                       layoutId="style-island"
                       transition={ISLAND_SPRING}
                       style={{ borderRadius: 24 }}
-                      className="fixed inset-x-0 top-2 z-50 mx-auto w-[min(1040px,calc(100vw-48px))] overflow-hidden bg-[rgba(16,16,20,0.82)] text-white shadow-[0_24px_80px_rgba(0,0,0,0.5)] outline-none backdrop-blur-xl"
+                      className="fixed inset-x-0 top-2 z-50 mx-auto w-[min(1040px,calc(100vw-48px))] overflow-hidden border border-white/10 bg-[#141414] text-white shadow-[0_24px_80px_rgba(0,0,0,0.5)] outline-none"
                     >
                       <Dialog.Title className="sr-only">Style library</Dialog.Title>
                       {/* Content fades in once the island has mostly grown, so it never looks stretched. */}
@@ -622,35 +658,15 @@ export function TopBar(p: Props) {
                         </Dialog.Close>
                         {p.gallery}
                       </motion.div>
-                    </motion.div>
+                    </IslandPanel>
                   </Dialog.Content>
                 )}
               </AnimatePresence>
             </Dialog.Portal>
           </Dialog.Root>
 
-          <Panel label="Font & size" icon={<Type className="size-4" />}>
-            <Label>Font</Label>
-            <div role="radiogroup" className="flex flex-col gap-1 pb-4">
-              {FONTS.map((f) => {
-                const on = p.settings.font === f.value
-                return (
-                  <button
-                    key={f.label}
-                    role="radio"
-                    aria-checked={on}
-                    onClick={() => p.update({ font: f.value })}
-                    className={clsx(
-                      'press rounded-lg px-2 py-1 text-left text-sm outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60',
-                      on && 'bg-white/15',
-                    )}
-                    style={{ fontFamily: f.value ?? undefined }}
-                  >
-                    {f.label}
-                  </button>
-                )
-              })}
-            </div>
+          <Panel label="Font & size" tour="settings" icon={<Type className="size-4" />}>
+            <FontPicker value={p.settings.font} onChange={(font) => p.update({ font })} />
             <Label>Size · {Math.round(p.settings.scale * 100)}%</Label>
             <Slider.Root
               className="relative flex h-6 touch-none items-center select-none"
@@ -672,9 +688,24 @@ export function TopBar(p: Props) {
             >
               Reset size
             </button>
+            {p.settings.themeId === 'messages' && (
+              <div className="mt-4 border-t border-white/10 pt-4">
+                <label className="flex items-center justify-between gap-4 text-sm">
+                  Animated messages
+                  <Switch.Root
+                    checked={p.settings.messagesMotion === 'lively'}
+                    onCheckedChange={(v) => p.update({ messagesMotion: v ? 'lively' : 'calm' })}
+                    className="relative h-6 w-10 shrink-0 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+                  >
+                    <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+                  </Switch.Root>
+                </label>
+                <p className="pt-1 text-xs text-white/60">Bubbles type themselves in as the words are sung. Off keeps the calmer thread.</p>
+              </div>
+            )}
           </Panel>
 
-          <Panel label="Colours" icon={<PaletteIcon className="size-4" />}>
+          <Panel label="Colours" tour="settings" icon={<PaletteIcon className="size-4" />}>
             <label className="flex items-center justify-between gap-4 pb-4 text-sm">
               Match the album cover
               <Switch.Root
@@ -739,7 +770,7 @@ export function TopBar(p: Props) {
             </button>
           </Panel>
 
-          <Panel label="Lyric timing" icon={<Clock className="size-4" />}>
+          <Panel label="Lyric timing" tour="settings" icon={<Clock className="size-4" />}>
             <Label>Timing for this song</Label>
             <p className="pb-4 text-xs text-white/60">
               Nudge if lyrics run ahead or behind. Saved per song. Shortcuts: [ and ].
@@ -776,7 +807,7 @@ export function TopBar(p: Props) {
             </>
           ) : (
             <>
-              <Panel label="Phone & other devices" icon={<Smartphone className="size-4" />} width="w-80">
+              <Panel label="Phone & other devices" tour="devices" icon={<Smartphone className="size-4" />} width="w-80">
                 <DevicesPanel
                   spotify={p.spotify}
                   clientId={p.settings.spotifyClientId}
@@ -786,8 +817,14 @@ export function TopBar(p: Props) {
 
               <ScreenPanel />
 
-              <IconButton label={`Overlay on desktop (${overlayShortcut})`} onClick={() => desktop.setOverlay(true)}>
+              <IconButton label={`Miniplayer (${miniShortcut})`} tour="mini" onClick={() => desktop.setMini(true)}>
                 <PictureInPicture2 className="size-4" />
+              </IconButton>
+              <IconButton label={`Overlay on desktop (${overlayShortcut})`} tour="overlay" onClick={() => desktop.setOverlay(true)}>
+                <Layers className="size-4" />
+              </IconButton>
+              <IconButton label="Show the tour again" onClick={showTour}>
+                <CircleHelp className="size-4" />
               </IconButton>
               <span className="mx-1 h-4 w-px bg-white/15" aria-hidden />
               <IconButton label="Minimize" onClick={() => desktop.minimize()}>

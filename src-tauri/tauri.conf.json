@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Lyric Room",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "app.lyricroom.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -17,7 +17,7 @@
         "title": "Lyric Room",
         "width": 1100,
         "height": 700,
-        "minWidth": 480,
+        "minWidth": 640,
         "minHeight": 320,
         "resizable": true,
         "decorations": false,

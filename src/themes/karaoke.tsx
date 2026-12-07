@@ -160,6 +160,8 @@ function Countdown({ until, palette, live }: { until: number; palette: Palette; 
   )
 }
 
+const SPRING = { type: 'spring', stiffness: 420, damping: 34 } as const
+
 function Karaoke({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
   const { lineIndex, wordIndex } = useLyricCursor(lyrics)
   const reduce = !!useReducedMotion()
@@ -210,32 +212,43 @@ function Karaoke({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
           filter: shadow,
         }}
       >
+        {/* The upcoming line and the sung line share a layoutId, so when a line comes in, the small
+            upcoming line rises and grows into the big spot instead of vanishing and fading in again. */}
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.div
-            key={lineIndex}
+            key={`c${lineIndex}`}
+            layoutId={still ? undefined : `line-${lineIndex}`}
             {...seekLine(lineIndex)}
-            initial={still ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: '1cqh' }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={still ? { duration: 0.12 } : { type: 'spring', stiffness: 420, damping: 34 }}
+            transition={still ? { duration: 0.12 } : SPRING}
           >
             {current}
           </motion.div>
+          {lyrics.synced && next && (
+            <motion.div
+              key={`n${nextIndex}`}
+              layoutId={still ? undefined : `line-${nextIndex}`}
+              {...seekLine(nextIndex)}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={still ? { duration: 0.12 } : SPRING}
+              style={{
+                fontSize: `calc(${size} * 0.66)`,
+                color: palette.secondary,
+                textAlign: 'center',
+                textWrap: 'balance',
+                minHeight: '1.3em',
+                ...outlined,
+                WebkitTextStroke: `0.05em rgba(0,0,0,0.8)`,
+              }}
+            >
+              {next.text}
+            </motion.div>
+          )}
         </AnimatePresence>
-        <div
-          {...seekLine(nextIndex)}
-          style={{
-            fontSize: `calc(${size} * 0.66)`,
-            color: palette.secondary,
-            textAlign: 'center',
-            textWrap: 'balance',
-            minHeight: '1.3em',
-            ...outlined,
-            WebkitTextStroke: `0.05em rgba(0,0,0,0.8)`,
-          }}
-        >
-          {lyrics.synced && next ? next.text : ''}
-        </div>
       </div>
     </div>
   )
@@ -246,7 +259,7 @@ const karaoke: ThemeDef = {
   name: 'Karaoke',
   blurb: 'Words fill left to right with a bouncing ball, karaoke-bar style',
   palette: { bg: '#0b0820', text: '#ffffff', highlight: '#29d3ff', secondary: '#a69fd6', accent: '#ff4fa3' },
-  font: "'Inter Variable', system-ui, sans-serif",
+  font: "'Allo Sharp', system-ui, sans-serif",
   Component: Karaoke,
 }
 

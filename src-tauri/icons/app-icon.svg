@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <!-- Deep ink-to-violet background -->
+    <!-- Black background -->
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3a1784"/>
-      <stop offset="0.55" stop-color="#1c0f4a"/>
-      <stop offset="1" stop-color="#0b0820"/>
+      <stop offset="0" stop-color="#1c1c1c"/>
+      <stop offset="0.55" stop-color="#0d0d0d"/>
+      <stop offset="1" stop-color="#000000"/>
     </linearGradient>
-    <!-- Soft magenta glow from the upper right -->
+    <!-- Faint light from the upper right -->
     <radialGradient id="glow" cx="0.78" cy="0.12" r="0.75">
-      <stop offset="0" stop-color="#c04bff" stop-opacity="0.55"/>
-      <stop offset="0.6" stop-color="#7a2dff" stop-opacity="0.12"/>
-      <stop offset="1" stop-color="#7a2dff" stop-opacity="0"/>
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="0.6" stop-color="#ffffff" stop-opacity="0.02"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
     </radialGradient>
     <!-- Inner rim highlight: bright at the top, fading out -->
     <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
@@ -18,25 +18,20 @@
       <stop offset="0.35" stop-color="#ffffff" stop-opacity="0.06"/>
       <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
-    <!-- Bubble fill -->
-    <linearGradient id="bubble" x1="0" y1="0" x2="0" y2="1">
+    <!-- Mic body fill -->
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#e6defc"/>
-    </linearGradient>
-    <!-- Highlighted (currently sung) lyric line -->
-    <linearGradient id="active" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#ff3d8b"/>
-      <stop offset="1" stop-color="#ff8a3d"/>
+      <stop offset="1" stop-color="#e4e4e4"/>
     </linearGradient>
     <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
       <feGaussianBlur in="SourceAlpha" stdDeviation="22"/>
       <feOffset dy="24" result="b"/>
-      <feFlood flood-color="#05020f" flood-opacity="0.55"/>
+      <feFlood flood-color="#000000" flood-opacity="0.55"/>
       <feComposite in2="b" operator="in"/>
       <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
     <clipPath id="sq"><rect width="1024" height="1024" rx="225"/></clipPath>
-  </defs>
+      </defs>
 
   <!-- Rounded-square tile (22% corner radius) -->
   <g clip-path="url(#sq)">
@@ -45,27 +40,22 @@
   </g>
   <rect x="6" y="6" width="1012" height="1012" rx="219" fill="none" stroke="url(#rim)" stroke-width="12"/>
 
-  <!-- Speech bubble with three lyric lines, the middle one lit up -->
-  <g filter="url(#shadow)">
-    <path fill="url(#bubble)" d="
-      M 332 232
-      H 692
-      A 128 128 0 0 1 820 360
-      V 600
-      A 128 128 0 0 1 692 728
-      H 420
-      L 286 828
-      Q 268 840 272 818
-      L 290 724
-      A 128 128 0 0 1 204 600
-      V 360
-      A 128 128 0 0 1 332 232 Z"/>
+  <!-- Handheld karaoke mic, tilted: ball head top-right, handle down-left -->
+  <clipPath id="head"><circle cx="512" cy="356" r="164"/></clipPath>
+  <g transform="rotate(40 512 540)">
+    <g filter="url(#shadow)">
+      <path d="M 436 548 L 588 548 L 556 856 A 44 44 0 0 1 468 856 Z" fill="url(#body)"/>
+      <circle cx="512" cy="356" r="164" fill="url(#body)"/>
+    </g>
+    <!-- Grille mesh on the head -->
+    <g clip-path="url(#head)" stroke="#000000" stroke-opacity="0.2" stroke-width="18" stroke-linecap="round">
+      <line x1="372" y1="300" x2="652" y2="300"/>
+      <line x1="356" y1="356" x2="668" y2="356"/>
+      <line x1="372" y1="412" x2="652" y2="412"/>
+      <line x1="456" y1="200" x2="456" y2="512"/>
+      <line x1="568" y1="200" x2="568" y2="512"/>
+    </g>
+    <!-- Black neck band -->
+    <rect x="420" y="508" width="184" height="56" rx="16" fill="#1a1a1a"/>
   </g>
-  <rect x="300" y="340" width="330" height="68" rx="34" fill="#2a1468" fill-opacity="0.28"/>
-  <!-- Karaoke-style progress: sung part lit, playhead, rest still dim -->
-  <rect x="300" y="446" width="424" height="68" rx="34" fill="#2a1468" fill-opacity="0.28"/>
-  <rect x="300" y="446" width="330" height="68" rx="34" fill="url(#active)"/>
-  <circle cx="618" cy="480" r="50" fill="#ff8a3d"/>
-  <circle cx="618" cy="480" r="50" fill="none" stroke="#ffffff" stroke-width="14"/>
-  <rect x="300" y="552" width="250" height="68" rx="34" fill="#2a1468" fill-opacity="0.28"/>
 </svg>

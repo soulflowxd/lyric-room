@@ -136,7 +136,18 @@ function Pop({ lyrics, track, palette, font, scale, preview, overlay }: ThemePro
             opacity: 0.45,
           }}
         >
-          {clean(next.text)}
+          {/* The hint crossfades when the next word changes instead of swapping in one frame. */}
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.div
+              key={clean(next.text)}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: reduce ? 0 : 0.15 }}
+            >
+              {clean(next.text)}
+            </motion.div>
+          </AnimatePresence>
         </div>
       )}
     </div>

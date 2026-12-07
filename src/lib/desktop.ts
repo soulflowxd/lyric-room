@@ -12,6 +12,8 @@ export const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.p
 
 /** Keys that toggle overlay mode: Cmd+Shift+L on macOS, Ctrl+Shift+L elsewhere (see src-tauri/src/lib.rs). */
 export const overlayShortcut = isMac ? 'Cmd+Shift+L' : 'Ctrl+Shift+L'
+/** Keys that toggle the miniplayer: Cmd+Shift+M on macOS, Ctrl+Shift+M elsewhere. */
+export const miniShortcut = isMac ? 'Cmd+Shift+M' : 'Ctrl+Shift+M'
 
 /**
  * Whether system-audio capture exists on this platform. Only Windows (WASAPI loopback) has it; on
@@ -33,6 +35,11 @@ export const desktop = {
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('set_overlay', { on })
   },
+  setMini: async (on: boolean) => {
+    if (!isTauri) return
+    const { invoke } = await import('@tauri-apps/api/core')
+    await invoke('set_mini', { on })
+  },
   setAudioCapture: async (enabled: boolean) => {
     // No capture on macOS: nothing to switch on, the UI falls back to the built-in beat.
     if (!isTauri || !audioCaptureAvailable) return
@@ -41,8 +48,8 @@ export const desktop = {
   },
 }
 
-/** Tracks overlay mode, which can also be toggled from the tray or Ctrl/Cmd+Shift+L. */
-export function useOverlay(enabled = true): boolean {
+/** Follows a window mode the backend owns: its getter command plus its change event. */
+function useWindowMode(getter: string, event: string, enabled: boolean): boolean {
   const [on, setOn] = useState(false)
   useEffect(() => {
     if (!isTauri || !enabled) return
@@ -51,15 +58,21 @@ export function useOverlay(enabled = true): boolean {
     ;(async () => {
       const { invoke } = await import('@tauri-apps/api/core')
       const { listen } = await import('@tauri-apps/api/event')
-      const u = await listen<boolean>('overlay-changed', (e) => setOn(e.payload))
+      const u = await listen<boolean>(event, (e) => setOn(e.payload))
       if (disposed) return u()
       un = u
-      setOn(await invoke<boolean>('get_overlay'))
+      setOn(await invoke<boolean>(getter))
     })().catch(console.error)
     return () => {
       disposed = true
       un?.()
     }
-  }, [enabled])
+  }, [enabled, getter, event])
   return enabled && on
 }
+
+/** Tracks overlay mode, which can also be toggled from the tray or Ctrl/Cmd+Shift+L. */
+export const useOverlay = (enabled = true) => useWindowMode('get_overlay', 'overlay-changed', enabled)
+
+/** Tracks the miniplayer, which can also be toggled from the tray or Ctrl/Cmd+Shift+M. */
+export const useMini = (enabled = true) => useWindowMode('get_mini', 'mini-changed', enabled)

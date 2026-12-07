@@ -1,7 +1,7 @@
 @import 'tailwindcss';
 
 @theme {
-  --font-sans: 'Inter Variable', system-ui, sans-serif;
+  --font-sans: 'Allo Sharp', system-ui, sans-serif;
 }
 
 :root {
@@ -21,10 +21,9 @@ body,
   user-select: none;
 }
 
-/* Floating chrome: glassy panels with alpha borders. */
+/* Floating chrome: solid dark panels with alpha borders (no frosted blur). */
 .glass {
-  background: rgb(18 18 22 / 0.72);
-  backdrop-filter: blur(24px) saturate(1.4);
+  background: rgb(20 20 20);
   border: 1px solid rgb(255 255 255 / 0.1);
   box-shadow: 0 16px 48px rgb(0 0 0 / 0.4);
 }

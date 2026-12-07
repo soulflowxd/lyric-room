@@ -301,7 +301,7 @@ const cinema: ThemeDef = {
   id: 'cinema',
   name: 'Cinema',
   blurb: 'A film scene: letterbox bars, drifting blurred album art, grain, and lyrics as classic subtitles.',
-  font: "'Inter Variable', system-ui, sans-serif",
+  font: "'Allo Sharp', system-ui, sans-serif",
   // Subtitles stay white by convention; the album shows through the backdrop instead.
   keepColors: true,
   palette: {

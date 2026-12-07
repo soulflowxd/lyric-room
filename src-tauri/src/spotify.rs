@@ -702,6 +702,10 @@ struct PlayerObj {
 #[derive(Deserialize)]
 struct DeviceObj {
     name: Option<String>,
+    /// 0–100; null on devices that don't report it.
+    volume_percent: Option<i64>,
+    /// False on devices whose volume other apps may not change (e.g. some speakers, iOS).
+    supports_volume: Option<bool>,
 }
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
@@ -1013,6 +1017,7 @@ async fn respond(sock: &mut TcpStream, status: &str, message: &str) {
 const RECONNECT_MSG: &str = "Reconnect to allow playback control.";
 const PREMIUM_MSG: &str = "Controlling playback on other devices needs Spotify Premium.";
 const NO_DEVICE_MSG: &str = "No active Spotify device. Start playing on your phone first.";
+const NO_VOLUME_MSG: &str = "This device doesn't let other apps change its volume.";
 
 #[derive(Debug, PartialEq)]
 enum CommandError {
@@ -1020,6 +1025,7 @@ enum CommandError {
     PremiumRequired,
     MissingScope,
     NoActiveDevice,
+    VolumeDisallowed,
     Forbidden,
     RateLimited,
     Other(String),
@@ -1044,6 +1050,7 @@ fn command_error(status: u16, body: &[u8]) -> CommandError {
     match status {
         401 => CommandError::Unauthorized,
         403 if reason == "PREMIUM_REQUIRED" || message.contains("premium") => CommandError::PremiumRequired,
+        403 if reason == "VOLUME_CONTROL_DISALLOW" => CommandError::VolumeDisallowed,
         403 if message.contains("scope") => CommandError::MissingScope,
         403 => CommandError::Forbidden,
         404 => CommandError::NoActiveDevice,
@@ -1096,14 +1103,19 @@ pub async fn control(app: &AppHandle, action: Action, position_ms: Option<u64>) 
     }
     let cmd = control::validate(action, position_ms, before.as_ref().map_or(0, |n| n.duration_ms))?;
     let (method, path) = command_request(cmd, before.as_ref().is_some_and(|n| n.playing));
+    let generation = send_command(app, method, &path).await?;
+    after_command(app, generation, before, cmd);
+    Ok(())
+}
 
+/// Sends one player command, refreshing the token once if it expired early. Returns the
+/// session generation it ran under, or what the UI should say.
+async fn send_command(app: &AppHandle, method: reqwest::Method, path: &str) -> Result<u64, String> {
     let mut retried = false;
-    let mut generation;
     loop {
-        let (token, g) = ensure_token(app).await.map_err(|e| e.message())?;
-        generation = g;
-        match api_command(method.clone(), &path, &token).await {
-            Ok(()) => break,
+        let (token, generation) = ensure_token(app).await.map_err(|e| e.message())?;
+        match api_command(method.clone(), path, &token).await {
+            Ok(()) => return Ok(generation),
             Err(CommandError::Unauthorized) if !retried => {
                 // Expired early: refresh once and retry.
                 app.state::<SpotifyState>().inner.lock().unwrap().access = None;
@@ -1134,6 +1146,7 @@ pub async fn control(app: &AppHandle, action: Action, position_ms: Option<u64>) 
                     CommandError::PremiumRequired => PREMIUM_MSG.into(),
                     CommandError::MissingScope => RECONNECT_MSG.into(),
                     CommandError::NoActiveDevice => NO_DEVICE_MSG.into(),
+                    CommandError::VolumeDisallowed => NO_VOLUME_MSG.into(),
                     CommandError::Unauthorized => ApiError::Unauthorized.message(),
                     CommandError::Forbidden => ApiError::Forbidden.message(),
                     CommandError::RateLimited => ApiError::RateLimited(Duration::ZERO).message(),
@@ -1142,8 +1155,59 @@ pub async fn control(app: &AppHandle, action: Action, position_ms: Option<u64>) 
             }
         }
     }
-    after_command(app, generation, before, cmd);
-    Ok(())
+}
+
+/// The playing device's volume from a `/me/player` reply.
+fn device_volume(device: Option<DeviceObj>) -> Result<u8, &'static str> {
+    let device = device.ok_or(NO_DEVICE_MSG)?;
+    if device.supports_volume == Some(false) {
+        return Err(NO_VOLUME_MSG);
+    }
+    device
+        .volume_percent
+        .filter(|v| (0..=100).contains(v))
+        .map(|v| v as u8)
+        .ok_or(NO_VOLUME_MSG)
+}
+
+/// Reads (`set` = None) or sets the volume of the device Spotify is playing on, 0–100.
+/// Reading works on any account; changing it needs Premium, like the other controls.
+pub async fn volume(app: &AppHandle, set: Option<u8>) -> Result<u8, String> {
+    let (has_session, can_control) = {
+        let st = app.state::<SpotifyState>();
+        let g = st.inner.lock().unwrap();
+        (g.session.is_some(), g.status.can_control)
+    };
+    if !has_session {
+        return Err("Connect Spotify first.".into());
+    }
+    let Some(percent) = set else {
+        let (token, _) = ensure_token(app).await.map_err(|e| e.message())?;
+        let Some(body) = api_get("/me/player", &token).await.map_err(|e| e.message())? else {
+            return Err(NO_DEVICE_MSG.into());
+        };
+        let p: PlayerObj = serde_json::from_slice(&body).map_err(|_| "Unexpected reply from Spotify.".to_string())?;
+        return device_volume(p.device).map_err(String::from);
+    };
+    if !can_control {
+        return Err(RECONNECT_MSG.into());
+    }
+    let percent = control::validate_volume(percent)?;
+    let generation = send_command(app, reqwest::Method::PUT, &format!("/me/player/volume?volume_percent={percent}")).await?;
+    // It worked, so the account can control playback after all.
+    let st = app.state::<SpotifyState>();
+    let cleared = {
+        let mut g = st.inner.lock().unwrap();
+        let clear = g.generation == generation && g.status.needs_premium;
+        if clear {
+            g.status.needs_premium = false;
+        }
+        clear
+    };
+    if cleared {
+        emit_status(app);
+    }
+    Ok(percent)
 }
 
 /// Shows the expected result at once, then polls soon to confirm it.
@@ -1641,6 +1705,8 @@ mod tests {
         assert_eq!(command_error(403, scope), CommandError::MissingScope);
         let device = br#"{"error":{"status":404,"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}"#;
         assert_eq!(command_error(404, device), CommandError::NoActiveDevice);
+        let vol = br#"{"error":{"status":403,"message":"Player command failed: Cannot control device volume","reason":"VOLUME_CONTROL_DISALLOW"}}"#;
+        assert_eq!(command_error(403, vol), CommandError::VolumeDisallowed);
         assert_eq!(command_error(403, b"not json"), CommandError::Forbidden);
         assert_eq!(command_error(401, b""), CommandError::Unauthorized);
         assert_eq!(command_error(429, b""), CommandError::RateLimited);
@@ -1655,6 +1721,18 @@ mod tests {
         assert_eq!(command_request(Command::Next, true), (Method::POST, "/me/player/next".into()));
         assert_eq!(command_request(Command::Previous, true), (Method::POST, "/me/player/previous".into()));
         assert_eq!(command_request(Command::Seek(61_234), true), (Method::PUT, "/me/player/seek?position_ms=61234".into()));
+    }
+
+    #[test]
+    fn reads_device_volume() {
+        let parse = |json: &str| device_volume(serde_json::from_str::<PlayerObj>(json).unwrap().device);
+        assert_eq!(parse(r#"{"device":{"name":"Phone","volume_percent":64,"supports_volume":true}}"#), Ok(64));
+        assert_eq!(parse(r#"{"device":{"name":"Phone","volume_percent":0}}"#), Ok(0));
+        assert_eq!(parse(r#"{"device":{"name":"iPhone","volume_percent":100,"supports_volume":false}}"#), Err(NO_VOLUME_MSG));
+        assert_eq!(parse(r#"{"device":{"name":"Speaker","volume_percent":null}}"#), Err(NO_VOLUME_MSG));
+        assert_eq!(parse(r#"{"device":{"name":"Odd","volume_percent":140}}"#), Err(NO_VOLUME_MSG));
+        assert_eq!(parse(r#"{"device":null}"#), Err(NO_DEVICE_MSG));
+        assert_eq!(parse(r#"{}"#), Err(NO_DEVICE_MSG));
     }
 
     #[test]

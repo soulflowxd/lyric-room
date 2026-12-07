@@ -4,6 +4,9 @@ import { isSecondScreen } from './screen'
 import { getRemoteSyncMs } from './settings'
 import type { RemotePlaying, SpotifyRemote } from './spotify'
 import { fromSample, readClock, retarget, type SyncClock } from './syncClock'
+
+/** Local corrections up to this size glide; bigger ones (a seek) jump. */
+const LOCAL_GLIDE_MAX_MS = 400
 import type { Track } from './types'
 
 /** Which transport controls this computer's player accepts (from media.rs). */
@@ -43,7 +46,7 @@ export type PlayerState = {
 
 type ClockBase = SyncClock & {
   source?: Source
-  /** Remote only: track and estimator epoch the base came from. A change means jump, not glide. */
+  /** Track (and, for remote, estimator epoch) the base came from. A change means jump, not glide. */
   remoteKey?: string
   epoch?: number
 }
@@ -233,12 +236,17 @@ export function usePlayer(forceDemo: boolean, sampleFailed = false, remote?: Pic
       // Only compare timestamps from the same source: local and remote clocks aren't comparable.
       const resumedStale =
         prev.source === source && sample.playing && !prev.playing && sample.updatedAtMs <= prev.updatedAtMs
+      // Glide into small corrections (the backend sends anything over 150ms off) so lines don't
+      // flick back and forth; a new track, play/pause or a seek (too far to glide) still jumps.
+      const localKey = `${sample.title}|${sample.artist}|${sample.durationMs}`
+      // Local samples carry no seek marker, so anything bigger than drift is treated as a seek.
+      const next = { positionMs: sample.positionMs, updatedAtMs: resumedStale ? nowMs : sample.updatedAtMs, playing: sample.playing }
+      const far = Math.abs(readClock(prev, nowMs) - readClock(fromSample(next, nowMs), nowMs)) > LOCAL_GLIDE_MAX_MS
+      const snap = far || resumedStale || prev.source !== source || prev.remoteKey !== localKey
       clock.current = {
-        ...fromSample(
-          { positionMs: sample.positionMs, updatedAtMs: resumedStale ? nowMs : sample.updatedAtMs, playing: sample.playing },
-          nowMs,
-        ),
+        ...retarget(prev, next, nowMs, snap),
         source,
+        remoteKey: localKey,
       }
     }
   }

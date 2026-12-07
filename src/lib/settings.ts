@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useState } from 'react'
 import { isSecondScreen } from './screen'
 
+/** The app's own sans-serif: Allo with sharp corners (bundled in src/assets/fonts/allo-sharp, see main.tsx). */
+const ALLO = "'Allo Sharp', system-ui, sans-serif"
+/** What a saved "Allo" choice looked like before Allo Sharp replaced it. */
+const OLD_ALLO = "'Allo', system-ui, sans-serif"
+
 export type GlowMode = 'off' | 'song' | 'rainbow'
+
+/** Messages style: 'lively' types each bubble in word by word, 'calm' is the quieter original. */
+export type MessagesMotion = 'lively' | 'calm'
 
 export type CustomColors = { text: string; highlight: string; secondary: string }
 
 export type Settings = {
   themeId: string
-  /** null = use the theme's own font. */
+  /**
+   * CSS font-family. null = use the theme's own font. A single quoted family (e.g. `'Georgia'`) is a
+   * user font (installed or a loaded file, see customFonts.ts) and falls back to the theme's font.
+   */
   font: string | null
   scale: number
   /** null = theme colours. */
@@ -27,6 +38,8 @@ export type Settings = {
   glow: GlowMode
   /** Flash the album cover when a new song starts, before the lyrics take over. */
   artIntro: boolean
+  /** How much the Messages style moves. */
+  messagesMotion: MessagesMotion
   /** Client ID of the user's own Spotify developer app (not a secret). Tokens never live here. */
   spotifyClientId: string
 }
@@ -71,6 +84,7 @@ export const defaults: Settings = {
   visualizer: null,
   glow: 'song',
   artIntro: true,
+  messagesMotion: 'lively',
   spotifyClientId: '',
 }
 
@@ -87,7 +101,15 @@ function parse(raw: string | null): Settings {
       glow: glow ?? defaults.glow,
       offsets: { ...(parsed.offsets ?? {}) },
       spotifyClientId,
+      // Inter, then Allo, were the built-in sans before Allo Sharp: a saved choice of either becomes Allo Sharp.
+      font:
+        typeof parsed.font === 'string' && parsed.font.length <= 300
+          ? parsed.font.includes('Inter Variable') || parsed.font === OLD_ALLO
+            ? ALLO
+            : parsed.font
+          : null,
       remoteSyncMs: clampRemoteSync(parsed.remoteSyncMs),
+      messagesMotion: parsed.messagesMotion === 'calm' ? 'calm' : defaults.messagesMotion,
     }
   } catch {
     return defaults
@@ -142,7 +164,7 @@ export function useSettings() {
 
 export const FONTS: { label: string; value: string | null }[] = [
   { label: 'Theme default', value: null },
-  { label: 'Inter', value: "'Inter Variable', system-ui, sans-serif" },
+  { label: 'Allo Sharp', value: ALLO },
   { label: 'Archivo Black', value: "'Archivo Black', system-ui, sans-serif" },
   { label: 'Space Grotesk', value: "'Space Grotesk Variable', system-ui, sans-serif" },
   { label: 'Bricolage', value: "'Bricolage Grotesque Variable', system-ui, sans-serif" },

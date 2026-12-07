@@ -415,7 +415,7 @@ function Deck({
             width: g.cw * 1.4,
             height: ribbonH,
             background: `linear-gradient(to bottom, #1c1a18 0 50%, ${RIBBON_RED} 50% 100%)`,
-            borderRadius: 1,
+            borderRadius: 0,
             animation: animate && hits > 0 ? 'tw-lift 120ms ease-out' : undefined,
           }}
         />

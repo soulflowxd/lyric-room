@@ -1,6 +1,6 @@
 [package]
 name = "lyric-room"
-version = "0.4.0"
+version = "0.5.0"
 description = "Synced lyrics for whatever is playing"
 authors = []
 license = ""
@@ -39,7 +39,8 @@ keyring = { version = "3", features = ["windows-native"] }
 # System-audio loopback (WASAPI) and its spectrum analysis. Not available on macOS.
 cpal = "0.16"
 rustfft = "6"
-windows = { version = "0.58", features = ["Media_Control", "Foundation", "Foundation_Collections", "Storage_Streams", "Win32_System_WinRT"] }
+# Win32_Media_Audio etc.: Spotify's own audio-session volume (Core Audio), not the system volume.
+windows = { version = "0.58", features = ["Media_Control", "Foundation", "Foundation_Collections", "Storage_Streams", "Win32_System_WinRT", "Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Refresh token in the macOS Keychain.

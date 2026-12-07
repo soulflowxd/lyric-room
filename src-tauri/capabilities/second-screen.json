@@ -13,6 +13,7 @@
     "allow-set-audio-capture",
     "allow-spotify-snapshot",
     "allow-player-control",
+    "allow-player-volume",
     "allow-close-second-screen"
   ]
 }

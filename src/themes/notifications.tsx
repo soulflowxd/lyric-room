@@ -246,8 +246,8 @@ const notifications: ThemeDef = {
   id: 'notifications',
   name: 'Notifications',
   blurb: 'A lock screen where every lyric line arrives as a notification.',
-  // iPhone system font where available (Mac), otherwise Inter with optical sizing, its closest open match.
-  font: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter Variable', system-ui, sans-serif",
+  // iPhone system font where available (Mac), otherwise the app's bundled sans (Allo Sharp).
+  font: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Allo Sharp', system-ui, sans-serif",
   palette: {
     bg: '#0d0b1a',
     text: '#ffffff',

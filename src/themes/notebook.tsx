@@ -391,7 +391,7 @@ const Page = memo(function Page({
       style={{
         position: 'absolute',
         inset: 0,
-        borderRadius: Math.max(2, g.R * 0.06),
+        borderRadius: Math.max(4, Math.round((g.R * 0.06) / 4) * 4),
         background: texture
           ? `linear-gradient(100deg, rgba(0,0,0,0.035), transparent 8%, transparent 85%, rgba(0,0,0,0.03)), ${GRAIN}, ${PAPER}`
           : `linear-gradient(100deg, rgba(0,0,0,0.035), transparent 8%), ${PAPER}`,
@@ -432,7 +432,7 @@ const Page = memo(function Page({
             display: 'flex',
             alignItems: 'flex-end',
             gap: dateSize * 0.5,
-            fontFamily: "'Inter Variable', system-ui, sans-serif",
+            fontFamily: "'Allo Sharp', system-ui, sans-serif",
             fontSize: dateSize,
             letterSpacing: '0.12em',
             color: printed,
@@ -687,7 +687,7 @@ function Under({ g }: { g: Geo }) {
             position: 'absolute',
             inset: 0,
             transform: `translate(${off * i}px, ${off * i * 1.3}px)`,
-            borderRadius: Math.max(2, g.R * 0.06),
+            borderRadius: Math.max(4, Math.round((g.R * 0.06) / 4) * 4),
             background: i === 2 ? '#e6e0d1' : '#f0ebdf',
             boxShadow: i === 2 ? '0 24px 48px rgba(0,0,0,0.38), 0 8px 16px rgba(0,0,0,0.24)' : '0 1px 2px rgba(0,0,0,0.15)',
           }}
@@ -810,7 +810,7 @@ function Notebook({ lyrics, track, palette, font, scale, preview }: ThemeProps) 
             position: 'absolute',
             inset: 0,
             boxShadow: '0 1px 2px rgba(0,0,0,0.12)',
-            borderRadius: Math.max(2, g.R * 0.06),
+            borderRadius: Math.max(4, Math.round((g.R * 0.06) / 4) * 4),
             animation: reduce && !preview ? 'nb-fade 320ms ease both' : undefined,
           }}
         >
@@ -849,7 +849,7 @@ function Notebook({ lyrics, track, palette, font, scale, preview }: ThemeProps) 
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden',
                 animation: `nb-leaf-fade ${FLIP_MS}ms linear forwards`,
-                borderRadius: Math.max(2, g.R * 0.06),
+                borderRadius: Math.max(4, Math.round((g.R * 0.06) / 4) * 4),
                 // The back of the sheet: blank, with the rules faintly showing through.
                 background: `linear-gradient(to right, rgba(0,0,0,0.12), transparent 40%), repeating-linear-gradient(to bottom, transparent 0 ${g.R - 1}px, rgba(92,146,214,0.16) ${g.R - 1}px ${g.R}px) 0 ${g.header}px / 100% ${g.rows * g.R}px no-repeat, ${PAPER}`,
               }}

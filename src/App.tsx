@@ -2,15 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArtIntro } from './components/ArtIntro'
 import { EdgeGlow } from './components/EdgeGlow'
 import { Gallery } from './components/Gallery'
+import { Onboarding } from './components/Onboarding'
 import { TopBar } from './components/TopBar'
-import { TransportBar } from './components/Transport'
+import { MiniPlayer } from './components/MiniPlayer'
+import { HeaderTransport } from './components/Transport'
 import { useArtPalette } from './lib/artColors'
 import { AudioProvider } from './lib/audio'
 import { ClockProvider } from './lib/clock'
 import { useTransport } from './lib/control'
+import { resolveFont } from './lib/customFonts'
 import { demoLyrics, SAMPLE_ID } from './lib/demo'
-import { desktop, overlayShortcut, useOverlay } from './lib/desktop'
+import { desktop, overlayShortcut, useMini, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
+import { useOnboarding } from './lib/onboarding'
 import { resolvePalette } from './lib/palette'
 import { usePlayer } from './lib/player'
 import { isSecondScreen, secondScreen } from './lib/screen'
@@ -44,6 +48,10 @@ export default function App() {
   const [settings, update] = useSettings()
   // Overlay mode belongs to the main window; the second screen never turns see-through.
   const overlay = useOverlay(!isSecondScreen)
+  // The miniplayer is also the main window's: a small always-on-top card instead of the full view.
+  const mini = useMini(!isSecondScreen)
+  // First-launch walkthrough: main window only, never in overlay or miniplayer mode. It holds the top bar visible.
+  const onboarding = useOnboarding(!isSecondScreen && !overlay && !mini)
   // The demo plays a real sample song; if its lyrics can't be fetched, fall back to the built-in one.
   const [sampleFailed, setSampleFailed] = useState(false)
   const spotify = useSpotify()
@@ -91,8 +99,9 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', on)
   }, [])
   useEffect(() => {
-    desktop.setAudioCapture((viz !== null || settings.glow !== 'off') && (pageVisible || overlay) && !remote).catch(console.error)
-  }, [viz, settings.glow, pageVisible, overlay, remote])
+    // The miniplayer shows no visualizer or glow, so it never needs system audio.
+    desktop.setAudioCapture((viz !== null || settings.glow !== 'off') && (pageVisible || overlay) && !remote && !mini).catch(console.error)
+  }, [viz, settings.glow, pageVisible, overlay, remote, mini])
 
   // Tour: advance every TOUR_MS.
   useEffect(() => {
@@ -112,7 +121,8 @@ export default function App() {
   const basePalette = useMemo(() => paletteFor(theme), [paletteFor, theme])
   // With a visualizer behind it, the theme must not paint its own background.
   const themePalette: Palette = viz ? { ...basePalette, bg: 'transparent' } : basePalette
-  const fontFor = useCallback((t: ThemeDef) => settings.font ?? t.font, [settings.font])
+  // User fonts (installed or loaded files) fall back to the theme's font if they've gone missing.
+  const fontFor = useCallback((t: ThemeDef) => resolveFont(settings.font, t.font), [settings.font])
 
   const cycleTheme = useCallback(
     (dir: 1 | -1) => {
@@ -222,6 +232,21 @@ export default function App() {
         ? { tone: 'live' as const, text: state.playing ? 'Following Spotify' : 'Spotify paused' }
         : { tone: 'other' as const, text: `Following ${state.sourceApp ?? 'media player'}` }
 
+  if (mini) {
+    return (
+      <ClockProvider value={getTime}>
+        <MiniPlayer
+          track={state.track}
+          lyrics={lyrics}
+          message={message}
+          font={font}
+          t={transport}
+          getPosition={getPos}
+        />
+      </ClockProvider>
+    )
+  }
+
   return (
     <ClockProvider value={getTime}>
       <SeekLineProvider value={transport.canSeek && !overlay ? seekLyric : null}>
@@ -241,6 +266,7 @@ export default function App() {
               font={font}
               scale={settings.scale}
               overlay={overlay}
+              motionLevel={settings.messagesMotion}
             />
           ) : (
             <div className="absolute inset-0 grid place-items-center p-8 text-center" style={{ fontFamily: font }}>
@@ -264,7 +290,7 @@ export default function App() {
             <TopBar
               galleryOpen={galleryOpen}
               onGalleryOpen={setGalleryOpen}
-              visible={active}
+              visible={active || onboarding.open}
               title={state.track.title}
               subtitle={`${state.track.artist}${lyrics && !lyrics.synced ? ' · lyrics not time-synced' : ''}`}
               status={status}
@@ -278,6 +304,16 @@ export default function App() {
               onOffset={setOffset}
               spotify={spotify}
               secondScreen={isSecondScreen}
+              transport={
+                touring ? null : (
+                  <HeaderTransport
+                    t={transport}
+                    getPosition={getPos}
+                    visible={active}
+                    onReconnect={!isSecondScreen && spotify.available ? reconnectSpotify : undefined}
+                  />
+                )
+              }
               gallery={
                 <Gallery
                   lyrics={lyrics ?? demoLyrics}
@@ -319,17 +355,8 @@ export default function App() {
             </div>
           )}
 
-          {!overlay && !touring && (
-            <TransportBar
-              t={transport}
-              getPosition={getPos}
-              visible={active}
-              onReconnect={!isSecondScreen && spotify.available ? reconnectSpotify : undefined}
-            />
-          )}
-
           {!overlay && !touring && state.mode === 'demo' && active && (
-            <div className="glass fixed bottom-24 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 rounded-full py-2 pr-2 pl-4 text-sm text-white">
+            <div className="glass fixed bottom-8 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 rounded-full py-2 pr-2 pl-4 text-sm text-white">
               <span>{hasPlayer ? 'Showing the demo track' : 'Play something in Spotify — this is a demo until then'}</span>
               {hasPlayer && (
                 <button className="press rounded-full bg-white/15 px-4 py-1 hover:bg-white/25" onClick={() => update({ forceDemo: false })}>
@@ -338,6 +365,8 @@ export default function App() {
               )}
             </div>
           )}
+
+          {!overlay && !isSecondScreen && <Onboarding open={onboarding.open} onClose={onboarding.finish} />}
 
           {overlay && overlayHint && (
             <div className="glass fixed bottom-8 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 text-sm text-white">

@@ -253,7 +253,7 @@ const thread: ThemeDef = {
   id: 'thread',
   name: 'Thread',
   blurb: 'The song as a chat — every line arrives as a message.',
-  font: "'Inter Variable', system-ui, sans-serif",
+  font: "'Allo Sharp', system-ui, sans-serif",
   palette: { bg: '#0f0f12', text: '#f4f4f6', highlight: '#ffffff', secondary: '#8b8b96', accent: '#7b5cff' },
   Component: Thread,
 }
