@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useAudioRef, type AudioFrame } from '../lib/audio'
+import { getVizSpeed } from '../lib/speed'
 import type { Palette, VisualizerProps } from '../lib/types'
 
 export type RGB = [number, number, number]
@@ -132,7 +133,9 @@ export function useCanvasLoop(props: VisualizerProps, draw: (f: FrameInfo) => vo
       const reduced = mq.matches
       const rawDt = Math.min(0.1, (now - last) / 1000)
       last = now
-      const dt = rawDt * (reduced ? 0.25 : 1)
+      // "Visualizer speed" slows (or quickens) every visualizer; reduced motion slows it further.
+      const speed = getVizSpeed()
+      const dt = rawDt * (reduced ? 0.25 : 1) * speed
       t += dt
       const p = propsRef.current
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -150,7 +153,8 @@ export function useCanvasLoop(props: VisualizerProps, draw: (f: FrameInfo) => vo
         preview: !!p.preview,
         overlay: !!p.overlay || p.palette.bg === 'transparent',
         reduced,
-        beat: reduced ? 0 : a.beat,
+        // Slowed down also means calmer: beat flashes shrink with the speed.
+        beat: reduced ? 0 : a.beat * Math.min(1, speed),
       })
     }
     raf = requestAnimationFrame(tick)

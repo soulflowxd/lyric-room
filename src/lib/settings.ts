@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { isSecondScreen } from './screen'
+import { clampAnimSpeed, clampVizSpeed, setSpeeds } from './speed'
 
 /** The app's own sans-serif: Allo with sharp corners (bundled in src/assets/fonts/allo-sharp, see main.tsx). */
 const ALLO = "'Allo Sharp', system-ui, sans-serif"
 /** What a saved "Allo" choice looked like before Allo Sharp replaced it. */
 const OLD_ALLO = "'Allo', system-ui, sans-serif"
 
-export type GlowMode = 'off' | 'song' | 'rainbow'
+export type GlowMode = 'off' | 'song' | 'rainbow' | 'flow'
+const GLOW_MODES: readonly GlowMode[] = ['off', 'song', 'rainbow', 'flow']
 
 /** Messages style: 'lively' types each bubble in word by word, 'calm' is the quieter original. */
 export type MessagesMotion = 'lively' | 'calm'
@@ -43,6 +45,10 @@ export type Settings = {
   /** Show lyrics in other scripts (Japanese, Korean, Hindi…) in English letters. On by default.
    * (0.5.1 saved this as `romanize`, off; the new name turns it on for everyone once.) */
   englishLetters: boolean
+  /** How fast the lyric styles animate (1 = as designed, lower = calmer). */
+  animSpeed: number
+  /** How fast the visualizers move (1 = as designed, lower = less distracting). */
+  vizSpeed: number
   /** Client ID of the user's own Spotify developer app (not a secret). Tokens never live here. */
   spotifyClientId: string
 }
@@ -89,6 +95,8 @@ export const defaults: Settings = {
   artIntro: true,
   messagesMotion: 'lively',
   englishLetters: true,
+  animSpeed: 1,
+  vizSpeed: 1,
   spotifyClientId: '',
 }
 
@@ -102,7 +110,7 @@ function parse(raw: string | null): Settings {
     return {
       ...defaults,
       ...parsed,
-      glow: glow ?? defaults.glow,
+      glow: GLOW_MODES.includes(glow as GlowMode) ? (glow as GlowMode) : defaults.glow,
       offsets: { ...(parsed.offsets ?? {}) },
       spotifyClientId,
       // Inter, then Allo, were the built-in sans before Allo Sharp: a saved choice of either becomes Allo Sharp.
@@ -115,6 +123,8 @@ function parse(raw: string | null): Settings {
       remoteSyncMs: clampRemoteSync(parsed.remoteSyncMs),
       messagesMotion: parsed.messagesMotion === 'calm' ? 'calm' : defaults.messagesMotion,
       englishLetters: parsed.englishLetters !== false,
+      animSpeed: clampAnimSpeed(parsed.animSpeed),
+      vizSpeed: clampVizSpeed(parsed.vizSpeed),
     }
   } catch {
     return defaults
@@ -122,6 +132,13 @@ function parse(raw: string | null): Settings {
 }
 
 function load(): Settings {
+  const s = loadSaved()
+  // Before anything renders, so styles start their animations at the saved speed.
+  setSpeeds(s.animSpeed, s.vizSpeed)
+  return s
+}
+
+function loadSaved(): Settings {
   const main = parse(localStorage.getItem(MAIN_KEY))
   if (!isSecondScreen) return main
   // First open of the second screen: start from the main window's look.

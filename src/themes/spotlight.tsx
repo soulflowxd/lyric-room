@@ -1,4 +1,4 @@
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from '../lib/motion'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { useAudioRef } from '../lib/audio'
 import { useLyricCursor } from '../lib/clock'

@@ -1,4 +1,4 @@
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from '../lib/motion'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useClock, useLyricCursor, useNow } from '../lib/clock'
 import { chatSides as computeSides, rng, songSeed, type Side } from '../lib/chat'

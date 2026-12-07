@@ -1,4 +1,4 @@
-import { motion, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotion } from '../lib/motion'
 import { useId } from 'react'
 import { useLyricCursor, useNow } from '../lib/clock'
 import type { Line, Palette, ThemeDef, ThemeProps, Track } from '../lib/types'

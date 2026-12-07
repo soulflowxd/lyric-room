@@ -1,4 +1,4 @@
-import { animate as animateValue, motion, useMotionValue, useReducedMotion } from 'motion/react'
+import { animate as animateValue, motion, useMotionValue, useReducedMotion } from '../lib/motion'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useClock, useLyricCursor } from '../lib/clock'
 import { useSeekLine, type SeekLineProps } from '../lib/seekLine'

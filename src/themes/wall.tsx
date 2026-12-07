@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { useReducedMotion } from 'motion/react'
+import { useReducedMotion } from '../lib/motion'
 import { useLyricCursor } from '../lib/clock'
 import { useSeekLine } from '../lib/seekLine'
 import type { Line, Palette, ThemeDef, ThemeProps } from '../lib/types'

@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import * as Slider from '@radix-ui/react-slider'
+import { ANIM_SPEED, VIZ_SPEED, speedLabel } from '../lib/speed'
 import * as Switch from '@radix-ui/react-switch'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { clsx } from 'clsx'
@@ -143,6 +144,70 @@ function Panel({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+  )
+}
+
+/**
+ * A speed multiplier with a reset to 1×. The value follows the drag locally and is saved once
+ * the drag ends, so settings aren't rewritten (and every animation re-timed) on each tick.
+ */
+function SpeedSlider({
+  label,
+  hint,
+  range,
+  value,
+  onChange,
+}: {
+  label: string
+  hint: string
+  range: { min: number; max: number; step: number }
+  value: number
+  onChange: (v: number) => void
+}) {
+  const [drag, setDrag] = useState<number | null>(null)
+  const shown = drag ?? value
+  return (
+    <div className="pb-2">
+      <div className="flex items-center justify-between gap-2 text-sm">
+        <span>
+          {label} · <span className="tabular-nums">{speedLabel(shown)}</span>
+        </span>
+        {/* Always there (disabled at 1×), so focus never falls off the panel after a reset. */}
+        <button
+          className="press rounded-lg px-2 py-1 text-xs text-white/70 hover:bg-white/10 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
+          aria-label={`Reset ${label.toLowerCase()}`}
+          disabled={shown === 1}
+          onClick={() => {
+            setDrag(null)
+            onChange(1)
+          }}
+        >
+          Reset
+        </button>
+      </div>
+      <Slider.Root
+        className="relative flex h-6 touch-none items-center select-none"
+        min={range.min}
+        max={range.max}
+        step={range.step}
+        value={[shown]}
+        onValueChange={([v]) => setDrag(v)}
+        onValueCommit={([v]) => {
+          setDrag(null)
+          onChange(v)
+        }}
+      >
+        <Slider.Track className="relative h-1 grow rounded-full bg-white/20">
+          <Slider.Range className="absolute h-full rounded-full bg-white" />
+        </Slider.Track>
+        {/* Radix puts the slider role on the thumb, so it carries the name and spoken value. */}
+        <Slider.Thumb
+          aria-label={label}
+          aria-valuetext={speedLabel(shown)}
+          className="block size-4 rounded-full bg-white shadow outline-none focus-visible:ring-2 focus-visible:ring-white/60" />
+      </Slider.Root>
+      <div className="text-xs text-white/50">{hint}</div>
+    </div>
   )
 }
 
@@ -689,6 +754,22 @@ export function TopBar(p: Props) {
               Reset size
             </button>
             <div className="mt-4 border-t border-white/10 pt-4">
+              <SpeedSlider
+                label="Animation speed"
+                hint="How fast words and lines move in every style."
+                range={ANIM_SPEED}
+                value={p.settings.animSpeed}
+                onChange={(animSpeed) => p.update({ animSpeed })}
+              />
+              <SpeedSlider
+                label="Visualizer speed"
+                hint="Slow the visualizers down if they're too busy."
+                range={VIZ_SPEED}
+                value={p.settings.vizSpeed}
+                onChange={(vizSpeed) => p.update({ vizSpeed })}
+              />
+            </div>
+            <div className="mt-4 border-t border-white/10 pt-4">
               <label className="flex items-center justify-between gap-4 text-sm">
                 English letters
                 <Switch.Root
@@ -742,12 +823,13 @@ export function TopBar(p: Props) {
               </Switch.Root>
             </label>
             <Label>Edge glow</Label>
-            <div role="radiogroup" aria-label="Edge glow" className="mb-4 grid grid-cols-3 gap-1 rounded-xl bg-white/5 p-1">
+            <div role="radiogroup" aria-label="Edge glow" className="mb-4 grid grid-cols-4 gap-1 rounded-xl bg-white/5 p-1">
               {(
                 [
                   ['off', 'Off'],
                   ['song', 'Song'],
                   ['rainbow', 'Rainbow'],
+                  ['flow', 'Flow'],
                 ] as const
               ).map(([v, label]) => (
                 <button

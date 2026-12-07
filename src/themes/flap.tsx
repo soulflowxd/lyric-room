@@ -1,4 +1,4 @@
-import { useReducedMotion } from 'motion/react'
+import { useReducedMotion } from '../lib/motion'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLyricCursor } from '../lib/clock'
 import { useSeekLine, type SeekLineProps } from '../lib/seekLine'

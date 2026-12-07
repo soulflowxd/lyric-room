@@ -13,6 +13,7 @@ import { useTransport } from './lib/control'
 import { resolveFont } from './lib/customFonts'
 import { demoLyrics, SAMPLE_ID } from './lib/demo'
 import { useRomanized } from './lib/romanize'
+import { setSpeeds } from './lib/speed'
 import { desktop, overlayShortcut, useFrameRadius, useMini, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
 import { useOnboarding } from './lib/onboarding'
@@ -77,6 +78,7 @@ export default function App() {
   // The fallback one runs on the built-in pulse: system audio is only captured when you pick a visualizer.
   const instrumental = lyricsResult.status === 'instrumental'
   const viz = chosenViz ?? (instrumental ? VISUALIZERS[0] : null)
+  useEffect(() => setSpeeds(settings.animSpeed, settings.vizSpeed), [settings.animSpeed, settings.vizSpeed])
   const artPalette = useArtPalette(settings.matchArt ? state.track.artUrl : null)
   const offset = settings.offsets[state.track.id] ?? 0
 
@@ -272,7 +274,7 @@ export default function App() {
       )}
     </>
   )
-  const glow = settings.glow !== 'off' && <EdgeGlow palette={basePalette} rainbow={settings.glow === 'rainbow'} />
+  const glow = settings.glow !== 'off' && <EdgeGlow palette={basePalette} mode={settings.glow} />
 
   if (mini) {
     return (

@@ -1,4 +1,4 @@
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from '../lib/motion'
 import { useMemo } from 'react'
 import { PopEmoji } from '../components/PopEmoji'
 import { useLyricCursor } from '../lib/clock'

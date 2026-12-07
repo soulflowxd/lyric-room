@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useReducedMotion } from 'motion/react'
+import { useReducedMotion } from '../lib/motion'
 import { Bell } from 'lucide-react'
 import { progress, useLyricCursor, useNow } from '../lib/clock'
 import { useSeekLine } from '../lib/seekLine'

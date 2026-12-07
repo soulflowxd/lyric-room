@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useAudioRef } from '../lib/audio'
+import { getVizSpeed } from '../lib/speed'
 import type { Palette } from '../lib/types'
 
 /** Edge-only mask: the layer is visible near the window edges and fades out inward. */
@@ -8,19 +9,36 @@ const EDGE_MASK = [
   'linear-gradient(to bottom, #000, transparent var(--w), transparent calc(100% - var(--w)), #000)',
 ].join(', ')
 
+/** "Flow" mask: a bright line right at the edge (--line) with a soft spill inward (--w). */
+const LINE_MASK = [
+  'linear-gradient(to right, #000, #000 var(--line), rgb(0 0 0 / 0.35) calc(var(--line) + 1px), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35) calc(100% - var(--line) - 1px), #000 calc(100% - var(--line)), #000)',
+  'linear-gradient(to bottom, #000, #000 var(--line), rgb(0 0 0 / 0.35) calc(var(--line) + 1px), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35) calc(100% - var(--line) - 1px), #000 calc(100% - var(--line)), #000)',
+].join(', ')
+
 const RAINBOW = 'conic-gradient(#ff3b5c, #ff9f1c, #ffe14a, #3ddc84, #22d3ee, #4f7cff, #b15cff, #ff3b5c)'
 /** One full turn of the rainbow, at normal loudness. */
 const SPIN_MS = 7000
+/** One lap of the flow light around the frame, at normal loudness. */
+const FLOW_MS = 9000
+
+/** Runs of light for "flow": uneven lobes, so it reads as light travelling round the edge, not a wheel. */
+const flowGradient = (c: string) =>
+  `conic-gradient(transparent 0deg, ${c} 30deg, transparent 72deg, transparent 140deg, ${c} 168deg, ${c} 182deg, transparent 230deg, transparent 280deg, ${c} 304deg, transparent 336deg)`
+
+export type GlowStyle = 'song' | 'rainbow' | 'flow'
 
 /**
- * Soft light hugging the window edges, breathing with the bass and flaring on beats.
- * "song" mode uses the song's colours; "rainbow" mode slowly rotates a full spectrum around the
- * frame (paused under prefers-reduced-motion).
+ * Light hugging the window edges, breathing with the bass and flaring on beats.
+ * - "song": a soft glow in the song's colours.
+ * - "rainbow": a full spectrum slowly turning around the frame.
+ * - "flow": a thin line of light whose bright runs travel around the frame, faster when the
+ *   music is loud.
+ * Turning modes hold still under prefers-reduced-motion and follow "Visualizer speed".
  * Purely decorative: pointer-events none, never covers lyrics.
  * Follows the frame's rounded corners through `--frame-radius` (set by the window or the
  * miniplayer card), so the light hugs the real edge instead of a square that gets clipped.
  */
-export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boolean }) {
+export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle }) {
   const ref = useRef<HTMLDivElement>(null)
   const audio = useAudioRef()
   const spinRef = useRef<HTMLDivElement>(null)
@@ -29,10 +47,10 @@ export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boo
     const el = ref.current
     if (!el) return
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
-    // Rainbow: an oversized conic layer turned by the compositor (one full turn every ~7 s),
-    // so there is no per-frame gradient repaint and no React re-render.
+    // Turning modes: an oversized conic layer rotated by the compositor, so there is no
+    // per-frame gradient repaint and no React re-render.
     const spin = spinRef.current?.animate([{ rotate: '0turn' }, { rotate: '1turn' }], {
-      duration: SPIN_MS,
+      duration: mode === 'flow' ? FLOW_MS : SPIN_MS,
       iterations: Infinity,
       easing: 'linear',
     })
@@ -54,10 +72,11 @@ export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boo
       const target = reduce ? 0.45 : 0.3 + a.bass * 0.5 + a.beat * 0.35
       level += (target - level) * 0.18
       el.style.setProperty('--g', level.toFixed(3))
-      // The rainbow turns a little faster when the music is loud (only nudged on real changes).
+      // The light turns faster when the music is loud (only nudged on real changes).
       if (spin && !reduce) {
-        const want = 1 + a.level * 1.5
-        if (Math.abs(want - rate) > 0.05) {
+        const want = (1 + a.level * (mode === 'flow' ? 2.5 : 1.5)) * getVizSpeed()
+        // Relative threshold, so very slow speeds settle on the asked rate too.
+        if (Math.abs(want - rate) > 0.05 * want) {
           rate += (want - rate) * 0.2
           spin.updatePlaybackRate(rate)
         }
@@ -70,9 +89,12 @@ export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boo
       mq.removeEventListener('change', applyMotion)
       spin?.cancel()
     }
-  }, [audio, rainbow])
+  }, [audio, mode])
 
-  if (rainbow) {
+  if (mode !== 'song') {
+    const flow = mode === 'flow'
+    // Flow uses the song's highlight pushed toward white, so it reads as light rather than paint.
+    const light = `color-mix(in srgb, ${palette.highlight} 40%, white)`
     return (
       <div
         ref={ref}
@@ -81,11 +103,14 @@ export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boo
         style={
           {
             '--g': 0.4,
-            '--w': 'calc(40px + 72px * var(--g))',
+            '--line': 'calc(2px + 2px * var(--g))',
+            '--w': flow ? 'calc(24px + 48px * var(--g))' : 'calc(40px + 72px * var(--g))',
             borderRadius: 'var(--frame-radius, 0px)',
-            opacity: 'calc(0.35 + 0.65 * var(--g))',
-            WebkitMaskImage: EDGE_MASK,
-            maskImage: EDGE_MASK,
+            opacity: flow ? 'calc(0.6 + 0.4 * var(--g))' : 'calc(0.35 + 0.65 * var(--g))',
+            WebkitMaskImage: flow ? LINE_MASK : EDGE_MASK,
+            maskImage: flow ? LINE_MASK : EDGE_MASK,
+            // Flow: a faint steady line all the way round, like the edge of a lit screen.
+            boxShadow: flow ? `inset 0 0 0 1px color-mix(in srgb, ${light} 35%, transparent)` : undefined,
           } as React.CSSProperties
         }
       >
@@ -100,7 +125,7 @@ export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boo
             height: '150vmax',
             marginLeft: '-75vmax',
             marginTop: '-75vmax',
-            background: RAINBOW,
+            background: flow ? flowGradient(light) : RAINBOW,
             willChange: 'rotate',
           }}
         />

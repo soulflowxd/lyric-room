@@ -1,4 +1,4 @@
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from '../lib/motion'
 import { useLyricCursor } from '../lib/clock'
 import type { ThemeDef, ThemeProps } from '../lib/types'
 
