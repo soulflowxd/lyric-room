@@ -32,6 +32,8 @@ struct ViewState {
     view: Mutex<View>,
     /// Window geometry (position, size, was-maximized) to restore when going back to normal.
     saved: Mutex<Option<SavedGeometry>>,
+    /// Where and how big the miniplayer was when last closed, to open it the same way again.
+    mini_geometry: Mutex<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>>,
     overlay_check: Mutex<Option<CheckMenuItem<Wry>>>,
     mini_check: Mutex<Option<CheckMenuItem<Wry>>>,
 }
@@ -43,6 +45,11 @@ const MIN_H: f64 = 320.0;
 const MINI_W: f64 = 480.0;
 const MINI_H: f64 = 240.0;
 const MINI_MARGIN: f64 = 24.0;
+/// Smallest miniplayer: room for the title row and the playback row.
+const MINI_MIN_W: f64 = 224.0;
+const MINI_MIN_H: f64 = 176.0;
+/// Largest miniplayer; past this it's no longer "mini".
+const MINI_MAX: f64 = 1200.0;
 
 /// Turns a minimized or maximized window into a plain one and returns its geometry to restore later.
 fn save_geometry(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
@@ -74,15 +81,22 @@ fn enter_overlay(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
     Ok(saved)
 }
 
-fn enter_mini(win: &tauri::WebviewWindow) -> tauri::Result<SavedGeometry> {
+fn enter_mini(win: &tauri::WebviewWindow, last: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>) -> tauri::Result<SavedGeometry> {
     let saved = save_geometry(win)?;
-    win.set_min_size(None::<LogicalSize<f64>>)?;
-    win.set_resizable(false)?;
+    // Resizable to any shape (a square included) within sensible limits.
+    win.set_min_size(Some(LogicalSize::new(MINI_MIN_W, MINI_MIN_H)))?;
+    win.set_max_size(Some(LogicalSize::new(MINI_MAX, MINI_MAX)))?;
+    win.set_resizable(true)?;
     // The card draws its own rounded edge; the system shadow would outline the square window.
     win.set_shadow(false)?;
-    win.set_size(LogicalSize::new(MINI_W, MINI_H))?;
-    // Bottom-right of the screen the window is on, clear of the taskbar or Dock.
-    if let Some(mon) = win.current_monitor()? {
+    if let Some((pos, size)) = last {
+        // Back where the user left it last time (pulled on-screen if that screen is gone).
+        win.set_size(size)?;
+        win.set_position(pos)?;
+        ensure_on_screen(win);
+    } else if let Some(mon) = win.current_monitor()? {
+        win.set_size(LogicalSize::new(MINI_W, MINI_H))?;
+        // Bottom-right of the screen the window is on, clear of the taskbar or Dock.
         let area = mon.work_area();
         let scale = mon.scale_factor();
         let w = (MINI_W * scale).round() as i32;
@@ -106,6 +120,7 @@ fn leave_view(win: &tauri::WebviewWindow, saved: Option<SavedGeometry>) {
     let _ = win.set_skip_taskbar(false);
     let _ = win.set_shadow(true);
     let _ = win.set_resizable(true);
+    let _ = win.set_max_size(None::<LogicalSize<f64>>);
     let _ = win.set_min_size(Some(LogicalSize::new(MIN_W, MIN_H)));
     if let Some((pos, size, maximized)) = saved {
         let _ = win.set_position(pos);
@@ -145,13 +160,19 @@ fn apply_view(app: &AppHandle, target: View) -> tauri::Result<()> {
         return Ok(());
     }
     if current != View::Normal {
+        if current == View::Mini {
+            if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+                *st.mini_geometry.lock().unwrap() = Some((pos, size));
+            }
+        }
         let saved = st.saved.lock().unwrap().take();
         leave_view(&win, saved);
     }
     let mut result = Ok(());
     let mut now = target;
     if target != View::Normal {
-        let entered = if target == View::Overlay { enter_overlay(&win) } else { enter_mini(&win) };
+        let last_mini = *st.mini_geometry.lock().unwrap();
+        let entered = if target == View::Overlay { enter_overlay(&win) } else { enter_mini(&win, last_mini) };
         match entered {
             Ok(saved) => *st.saved.lock().unwrap() = Some(saved),
             Err(e) => {

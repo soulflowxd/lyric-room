@@ -17,6 +17,8 @@ const SPIN_MS = 7000
  * "song" mode uses the song's colours; "rainbow" mode slowly rotates a full spectrum around the
  * frame (paused under prefers-reduced-motion).
  * Purely decorative: pointer-events none, never covers lyrics.
+ * Follows the frame's rounded corners through `--frame-radius` (set by the window or the
+ * miniplayer card), so the light hugs the real edge instead of a square that gets clipped.
  */
 export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -80,6 +82,7 @@ export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boo
           {
             '--g': 0.4,
             '--w': 'calc(40px + 72px * var(--g))',
+            borderRadius: 'var(--frame-radius, 0px)',
             opacity: 'calc(0.35 + 0.65 * var(--g))',
             WebkitMaskImage: EDGE_MASK,
             maskImage: EDGE_MASK,
@@ -115,6 +118,7 @@ export function EdgeGlow({ palette, rainbow }: { palette: Palette; rainbow?: boo
       style={
         {
           '--g': 0.4,
+          borderRadius: 'var(--frame-radius, 0px)',
           boxShadow: [
             `inset 0 0 0 1px color-mix(in srgb, ${a} 70%, transparent)`,
             `inset 0 0 calc(24px + 40px * var(--g)) calc(2px + 8px * var(--g)) color-mix(in srgb, ${a} calc(var(--g) * 90%), transparent)`,

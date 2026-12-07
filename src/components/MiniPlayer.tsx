@@ -98,7 +98,8 @@ export function MiniPlayer({
         onPointerDown={startDrag}
         // contain: paint clips the scene's full-window layers (glow, visualizer) to the rounded card.
         className="group fixed inset-0 cursor-default overflow-hidden rounded-3xl border border-white/10 text-white [contain:paint]"
-        style={{ background }}
+        // Card radius 24 minus its 1px border: the glow's corners line up with the card's.
+        style={{ background, '--frame-radius': '23px' } as React.CSSProperties}
       >
         {/* No top bar here: styles that leave room for one (via --top-bar) can use the whole card. */}
         <div className="absolute inset-0 [--top-bar:0px]">{children}</div>
@@ -134,7 +135,7 @@ export function MiniPlayer({
           </Tooltip.Root>
         </div>
 
-        <div className={clsx(chrome, 'bottom-0 gap-1 bg-linear-to-t from-black/70 to-transparent pt-8 pb-4')}>
+        <div className={clsx(chrome, 'bottom-0 gap-1 bg-linear-to-t from-black/70 to-transparent pt-8 pr-8 pb-4')}>
           <MiniButton label="Previous" reason={t.canPrevious ? null : t.previousReason} onClick={t.previous}>
             <SkipBack className="size-[1em]" fill="currentColor" aria-hidden />
           </MiniButton>
@@ -162,6 +163,26 @@ export function MiniPlayer({
           >
             <div className="h-full origin-left bg-white/90" style={{ transform: `scaleX(${progress})` }} />
           </div>
+        </div>
+        {/* Resize grip: any edge resizes too, but the corner is the obvious place to grab. */}
+        <div
+          aria-hidden
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            e.stopPropagation()
+            void import('@tauri-apps/api/window')
+              .then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging('SouthEast'))
+              .catch(() => {})
+          }}
+          className={clsx(
+            'absolute right-0 bottom-0 z-40 size-6 cursor-se-resize transition-opacity duration-200',
+            'group-hover:opacity-100',
+            t.playing ? 'opacity-0' : 'opacity-100',
+          )}
+        >
+          <svg viewBox="0 0 24 24" className="size-full text-white/60" aria-hidden>
+            <path d="M18 10 L10 18 M18 14 L14 18" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
         </div>
       </section>
     </Tooltip.Provider>

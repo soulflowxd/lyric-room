@@ -12,7 +12,7 @@ import { ClockProvider } from './lib/clock'
 import { useTransport } from './lib/control'
 import { resolveFont } from './lib/customFonts'
 import { demoLyrics, SAMPLE_ID } from './lib/demo'
-import { desktop, overlayShortcut, useMini, useOverlay } from './lib/desktop'
+import { desktop, overlayShortcut, useFrameRadius, useMini, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
 import { useOnboarding } from './lib/onboarding'
 import { resolvePalette } from './lib/palette'
@@ -50,6 +50,8 @@ export default function App() {
   const overlay = useOverlay(!isSecondScreen)
   // The miniplayer is also the main window's: a small always-on-top card instead of the full view.
   const mini = useMini(!isSecondScreen)
+  // The OS rounds the normal window's corners; the edge glow follows them.
+  const frameRadius = useFrameRadius(!isSecondScreen && !overlay && !mini)
   // First-launch walkthrough: main window only, never in overlay or miniplayer mode. It holds the top bar visible.
   const onboarding = useOnboarding(!isSecondScreen && !overlay && !mini)
   // The demo plays a real sample song; if its lyrics can't be fetched, fall back to the built-in one.
@@ -291,7 +293,12 @@ export default function App() {
       <AudioProvider playing={state.playing} enabled={viz !== null && !remote}>
         <main
           className="fixed inset-0 overflow-hidden"
-          style={{ background: overlay ? 'transparent' : viz ? basePalette.bg : themePalette.bg }}
+          style={
+            {
+              background: overlay ? 'transparent' : viz ? basePalette.bg : themePalette.bg,
+              '--frame-radius': frameRadius,
+            } as React.CSSProperties
+          }
         >
           {stage}
 

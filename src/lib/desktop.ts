@@ -76,3 +76,32 @@ export const useOverlay = (enabled = true) => useWindowMode('get_overlay', 'over
 
 /** Tracks the miniplayer, which can also be toggled from the tray or Ctrl/Cmd+Shift+M. */
 export const useMini = (enabled = true) => useWindowMode('get_mini', 'mini-changed', enabled)
+
+/**
+ * Corner radius of the main window as the OS draws it: Windows 11 rounds normal windows (8px)
+ * but not maximized or full-screen ones. Decorations like the edge glow follow it.
+ */
+export function useFrameRadius(enabled: boolean): string {
+  const [radius, setRadius] = useState('0px')
+  useEffect(() => {
+    if (!enabled || !isTauri || !/Windows/.test(navigator.userAgent)) return
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      const win = getCurrentWindow()
+      const check = async () => {
+        const square = (await win.isMaximized().catch(() => false)) || (await win.isFullscreen().catch(() => false))
+        if (!disposed) setRadius(square ? '0px' : '8px')
+      }
+      await check()
+      const un = await win.onResized(() => void check())
+      if (disposed) un()
+      else unlisten = un
+    })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [enabled])
+  return enabled ? radius : '0px'
+}
