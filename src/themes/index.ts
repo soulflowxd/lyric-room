@@ -10,6 +10,7 @@ import lens from './lens'
 import messages from './messages'
 import notifications from './notifications'
 import pop from './pop'
+import highlighter from './highlighter'
 import sphere from './sphere'
 import spotlight from './spotlight'
 import stack from './stack'
@@ -30,6 +31,7 @@ export const THEMES: ThemeDef[] = [
   classic,
   stack,
   pop,
+  highlighter,
   echo,
   lens,
   wall,
