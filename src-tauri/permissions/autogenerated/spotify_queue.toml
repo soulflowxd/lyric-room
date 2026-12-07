@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-queue"
+description = "Enables the spotify_queue command without any pre-configured scope."
+commands.allow = ["spotify_queue"]
+
+[[permission]]
+identifier = "deny-spotify-queue"
+description = "Denies the spotify_queue command without any pre-configured scope."
+commands.deny = ["spotify_queue"]

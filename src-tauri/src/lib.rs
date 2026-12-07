@@ -219,6 +219,16 @@ fn get_mini(app: AppHandle) -> bool {
     current_view(&app) == View::Mini
 }
 
+/// The privacy notice, opened in the default browser. A fixed URL, so the webview needs no
+/// general "open any link" permission.
+const PRIVACY_URL: &str = "https://github.com/soulflowxd/lyric-room/blob/main/PRIVACY.md";
+
+#[tauri::command]
+fn open_privacy(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().open_url(PRIVACY_URL, None::<&str>).map_err(|e| e.to_string())
+}
+
 /// Turns `view` on, or back to normal if it's already on.
 fn toggle_view(app: &AppHandle, view: View) {
     let target = if current_view(app) == view { View::Normal } else { view };
@@ -265,6 +275,10 @@ pub fn run() {
         }))
         // Used from Rust only (to open the Spotify sign-in page); no opener permissions are granted to the webview.
         .plugin(tauri_plugin_opener::init())
+        // Updates: the endpoint and the public key that every download must be signed with are in
+        // tauri.conf.json, so the webview can only check for and install genuine releases.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, sc, ev| {
@@ -290,6 +304,7 @@ pub fn run() {
             get_overlay,
             set_mini,
             get_mini,
+            open_privacy,
             audio::set_audio_capture,
             spotify::spotify_snapshot,
             spotify::spotify_connect,

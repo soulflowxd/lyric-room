@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Lyric Room",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "identifier": "app.lyricroom.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -45,6 +45,19 @@
     "macOS": {
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk5MkQ4RjU5ODkwQzIyM0MKUldROElneUpXWTh0bVVFb0FJdUlEMU9CVU0rMVo5UTZnQWl4RFdRZmViNU9nNVd4OG0za0dtcU4K",
+      "endpoints": [
+        "https://github.com/soulflowxd/lyric-room/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      },
+      "requireSignedVersion": true
     }
   }
 }

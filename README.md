@@ -11,7 +11,7 @@ Windows 10 or 11, 64-bit.
 3. Follow the installer. It installs for your user only (no admin rights needed) and adds Lyric Room to the Start menu.
 4. Open Spotify on this PC and play something. The lyrics appear right away. With nothing playing, a demo track runs.
 
-To update, download the newer installer and run it; it replaces the old version and keeps your settings. To uninstall, go to **Settings → Apps → Installed apps → Lyric Room → Uninstall**.
+Lyric Room tells you when a new version is out: click **Update** on the card that appears and it installs and restarts, keeping your settings. (Versions before 0.6.0 can't do this yet: download the newer installer once and run it.) To uninstall, go to **Settings → Apps → Installed apps → Lyric Room → Uninstall**.
 
 Handy on Windows:
 
@@ -42,7 +42,8 @@ Only one copy of Lyric Room runs at a time; opening it again brings the window b
 ## How it works
 
 - **Now playing:** reads the Windows media session (on Mac, asks the Spotify app through AppleScript, only while Spotify is already running) and follows Spotify only. Optionally, Spotify on other devices via the Web API (see below).
-- **Lyrics:** looked up on [LRCLIB](https://lrclib.net) by title, artist and length.
+- **Lyrics:** looked up on [LRCLIB](https://lrclib.net) by title, artist, album and length.
+- **Updates:** checks GitHub for a new version shortly after launch and every 6 hours; turn this off under **Font & size → Check for updates**. Updates are signed, and the app refuses one whose signature doesn't match.
 - **Audio reaction (Windows):** listens to the system output (WASAPI loopback) on your machine only. No audio is recorded or sent anywhere. On Mac, a built-in beat is used instead.
 
 ## Spotify on your phone
@@ -55,7 +56,11 @@ Lyric Room can also follow Spotify when it plays on another device, such as your
 
 If Spotify is playing on this PC, that always wins (it's more precise and the visuals hear the real audio). With Spotify on another device, the visuals follow a gentle built-in beat instead.
 
-**Privacy:** sign-in uses OAuth with PKCE, so there's no client secret. Lyric Room asks to read what's playing (`user-read-currently-playing`, `user-read-playback-state`) and to control playback and volume from its buttons (`user-modify-playback-state`). The refresh token is stored in Windows Credential Manager (on Mac, the Keychain), never in a file or browser storage, and **Disconnect** deletes it. Only `accounts.spotify.com` and `api.spotify.com` are contacted, plus Spotify's image servers (`*.scdn.co`, `*.spotifycdn.com`) for the album cover.
+**Privacy:** sign-in uses OAuth with PKCE, so there's no client secret. Lyric Room asks to read what's playing (`user-read-currently-playing`, `user-read-playback-state`) to control playback and volume from its buttons (`user-modify-playback-state`), and to list your playlists for the queue panel (`playlist-read-private`, `playlist-read-collaborative`). Searches typed in the queue panel go to Spotify. The refresh token is stored in Windows Credential Manager (on Mac, the Keychain), never in a file or browser storage, and **Disconnect** deletes it. Only `accounts.spotify.com` and `api.spotify.com` are contacted, plus Spotify's image servers (`*.scdn.co`, `*.spotifycdn.com`) for the album cover.
+
+## Privacy
+
+No accounts, no analytics, no ads. See [PRIVACY.md](PRIVACY.md) for everything the app stores and every service it contacts.
 
 ## Build from source
 
@@ -67,6 +72,6 @@ bunx tauri dev      # run in development
 bunx tauri build    # make the installer in src-tauri/target/release/bundle/nsis (Windows) or bundle/dmg (macOS)
 ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the Windows installer and a universal macOS .dmg and attaches both to that tag's GitHub release.
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the Windows installer and a universal macOS .dmg, signs the update bundles, and attaches them plus `latest.json` (what installed apps check) to that tag's GitHub release. It needs the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets. Local builds need the same two as environment variables.
 
 Built with Tauri 2, React 19, Vite, Tailwind, Radix and Motion. Fonts are bundled with the app, never loaded from a web font service. The app font, Allo Sharp, is Allo with its corners sharpened, under the SIL Open Font License (see `src/assets/fonts/allo-sharp/OFL.txt`).

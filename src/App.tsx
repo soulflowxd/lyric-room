@@ -4,6 +4,7 @@ import { EdgeGlow } from './components/EdgeGlow'
 import { Gallery } from './components/Gallery'
 import { Onboarding } from './components/Onboarding'
 import { TopBar } from './components/TopBar'
+import { UpdatePrompt } from './components/UpdatePrompt'
 import { MiniPlayer } from './components/MiniPlayer'
 import { HeaderTransport } from './components/Transport'
 import { useArtPalette } from './lib/artColors'
@@ -24,6 +25,7 @@ import { SeekLineProvider } from './lib/seekLine'
 import { useSettings } from './lib/settings'
 import { isValidClientId, useSpotify } from './lib/spotify'
 import { useQueueSync } from './lib/queue'
+import { useUpdater } from './lib/update'
 import type { Palette, ThemeDef } from './lib/types'
 import { THEMES, themeById } from './themes'
 import { VISUALIZERS, visualizerById } from './visualizers'
@@ -101,6 +103,8 @@ export default function App() {
 
   const transport = useTransport({ state, getPosition, localControls, spotifyStatus: spotify.status })
   useQueueSync(spotify.status, spotify.now)
+  // Update checks belong to the main window only (the second screen shares the same app).
+  const updater = useUpdater(settings.checkUpdates && !isSecondScreen)
   const transportRef = useRef(transport)
   transportRef.current = transport
   // Clicking a lyric line: its start is in lyric time, so add the song's timing offset back.
@@ -117,6 +121,24 @@ export default function App() {
     document.addEventListener('visibilitychange', on)
     return () => document.removeEventListener('visibilitychange', on)
   }, [])
+
+  // Popups (settings panels, the style picker, menus) close on any click outside them. A click in
+  // another app or on the desktop never reaches the page, so treat losing focus as one too.
+  // Not for the style library or the walkthrough: those are full dialogs you come back to.
+  const keepOnBlur = galleryOpen || onboarding.open
+  useEffect(() => {
+    if (keepOnBlur) return
+    const onBlur = () => {
+      if (!document.querySelector('[data-radix-popper-content-wrapper]')) return
+      // A native colour or file picker opened from the popup also takes focus: keep it open for that.
+      if (document.activeElement?.matches('input[type="color"], input[type="file"], select')) return
+      // Radix dismisses its open layers on a pointerdown outside them.
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+    }
+    window.addEventListener('blur', onBlur)
+    return () => window.removeEventListener('blur', onBlur)
+  }, [keepOnBlur])
+
   useEffect(() => {
     // The miniplayer shows the same style, visualizer and glow, so it listens too.
     desktop.setAudioCapture((chosenViz !== null || settings.glow !== 'off') && (pageVisible || overlay || mini) && !remote).catch(console.error)
@@ -324,6 +346,8 @@ export default function App() {
           {stage}
 
           {settings.artIntro && !touring && <ArtIntro track={state.track} overlay={overlay} />}
+
+          {!overlay && !isSecondScreen && <UpdatePrompt updater={updater} />}
 
           {glow}
 

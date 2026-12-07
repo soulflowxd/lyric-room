@@ -49,6 +49,8 @@ export type Settings = {
   animSpeed: number
   /** How fast the visualizers move (1 = as designed, lower = less distracting). */
   vizSpeed: number
+  /** Look for a new version on GitHub at launch and every few hours (see PRIVACY.md). */
+  checkUpdates: boolean
   /** Client ID of the user's own Spotify developer app (not a secret). Tokens never live here. */
   spotifyClientId: string
 }
@@ -58,13 +60,14 @@ const MAIN_KEY = 'lyricroom.settings.v1'
 const SCREEN2_KEY = 'lyricroom.settings.screen2.v1'
 
 /** Same in every window. They always live under MAIN_KEY, and windows pick up each other's changes. */
-const SHARED = ['spotifyClientId', 'forceDemo', 'offsets', 'remoteSyncMs'] as const
+const SHARED = ['spotifyClientId', 'forceDemo', 'offsets', 'remoteSyncMs', 'checkUpdates'] as const
 type Shared = Pick<Settings, (typeof SHARED)[number]>
 const sharedOf = (s: Settings): Shared => ({
   spotifyClientId: s.spotifyClientId,
   forceDemo: s.forceDemo,
   offsets: s.offsets,
   remoteSyncMs: s.remoteSyncMs,
+  checkUpdates: s.checkUpdates,
 })
 
 export const REMOTE_SYNC_LIMIT_MS = 2000
@@ -97,6 +100,7 @@ export const defaults: Settings = {
   englishLetters: true,
   animSpeed: 1,
   vizSpeed: 1,
+  checkUpdates: true,
   spotifyClientId: '',
 }
 
@@ -125,6 +129,7 @@ function parse(raw: string | null): Settings {
       englishLetters: parsed.englishLetters !== false,
       animSpeed: clampAnimSpeed(parsed.animSpeed),
       vizSpeed: clampVizSpeed(parsed.vizSpeed),
+      checkUpdates: parsed.checkUpdates !== false,
     }
   } catch {
     return defaults

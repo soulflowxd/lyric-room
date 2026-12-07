@@ -1,6 +1,6 @@
 [package]
 name = "lyric-room"
-version = "0.5.3"
+version = "0.6.0"
 description = "Synced lyrics for whatever is playing"
 authors = []
 license = ""
@@ -53,3 +53,6 @@ keyring = "3"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # Second launch focuses the running copy instead of starting another process.
 tauri-plugin-single-instance = "2"
+# In-app updates from GitHub Releases, signature-checked; process restarts the app afterwards.
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"

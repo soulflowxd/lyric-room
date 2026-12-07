@@ -31,6 +31,7 @@ import { QueuePanel } from './QueuePanel'
 import { RECONNECT_TEXT } from '../lib/control'
 import { credentialStoreName, desktop, miniShortcut, overlayShortcut } from '../lib/desktop'
 import { showTour } from '../lib/onboarding'
+import { openPrivacyNotice } from '../lib/update'
 import { monitorLabel, secondScreen, useSecondScreen } from '../lib/screen'
 import { useActiveSource } from '../lib/player'
 import {
@@ -786,6 +787,28 @@ export function TopBar(p: Props) {
                 <p className="pt-1 text-xs text-white/60">Bubbles type themselves in as the words are sung. Off keeps the calmer thread.</p>
               </div>
             )}
+            <div className="mt-4 border-t border-white/10 pt-4">
+              <label className="flex items-center justify-between gap-4 text-sm">
+                Check for updates
+                <Switch.Root
+                  checked={p.settings.checkUpdates}
+                  onCheckedChange={(v) => p.update({ checkUpdates: v })}
+                  className="relative h-6 w-10 shrink-0 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+                </Switch.Root>
+              </label>
+              <p className="pt-1 text-xs text-white/60">
+                Looks on GitHub for a new version when the app opens and every few hours. GitHub sees your IP address.{' '}
+                <button
+                  type="button"
+                  onClick={() => void openPrivacyNotice().catch(console.error)}
+                  className="rounded-sm text-white/80 underline underline-offset-2 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  Privacy notice
+                </button>
+              </p>
+            </div>
           </Panel>
 
           <Panel label="Colours" tour="settings" icon={<PaletteIcon className="size-4" />}>

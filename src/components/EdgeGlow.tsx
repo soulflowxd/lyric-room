@@ -3,17 +3,26 @@ import { useAudioRef } from '../lib/audio'
 import { getVizSpeed } from '../lib/speed'
 import type { Palette } from '../lib/types'
 
-/** Edge-only mask: the layer is visible near the window edges and fades out inward. */
-const EDGE_MASK = [
-  'linear-gradient(to right, #000, transparent var(--w), transparent calc(100% - var(--w)), #000)',
-  'linear-gradient(to bottom, #000, transparent var(--w), transparent calc(100% - var(--w)), #000)',
-].join(', ')
-
-/** "Flow" spill: a soft wash from the edge inward (--w). The bright line is drawn separately. */
-const SPILL_MASK = [
-  'linear-gradient(to right, rgb(0 0 0 / 0.35), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35))',
-  'linear-gradient(to bottom, rgb(0 0 0 / 0.35), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35))',
-].join(', ')
+/**
+ * Edge-only mask: visible at the window edges, fading out over --w.
+ * Built as "everything except the middle", where the middle is the horizontal fade intersected
+ * with the vertical one. Simply stacking the two edge fades would double up where they meet,
+ * leaving a brighter square in every corner; this way each corner fades evenly like the edges.
+ */
+const EDGE_FADE: React.CSSProperties = (() => {
+  const image = [
+    'linear-gradient(#000 0 0)',
+    'linear-gradient(to right, transparent, #000 var(--w), #000 calc(100% - var(--w)), transparent)',
+    'linear-gradient(to bottom, transparent, #000 var(--w), #000 calc(100% - var(--w)), transparent)',
+  ].join(', ')
+  return {
+    WebkitMaskImage: image,
+    maskImage: image,
+    // Bottom up: vertical, intersected with horizontal (the middle), then the full layer minus that.
+    WebkitMaskComposite: 'xor, source-in, source-over',
+    maskComposite: 'exclude, intersect, add',
+  }
+})()
 
 /**
  * "Flow" line: everything but the content box, i.e. a ring as thick as the padding (--line).
@@ -151,8 +160,7 @@ export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle 
             '--w': flow ? 'calc(24px + 48px * var(--g))' : 'calc(40px + 72px * var(--g))',
             borderRadius: 'var(--frame-radius, 0px)',
             opacity: flow ? 'calc(0.6 + 0.4 * var(--g))' : 'calc(0.35 + 0.65 * var(--g))',
-            WebkitMaskImage: flow ? undefined : EDGE_MASK,
-            maskImage: flow ? undefined : EDGE_MASK,
+            ...(flow ? {} : EDGE_FADE),
             // Flow: a faint steady line all the way round, like the edge of a lit screen.
             boxShadow: flow ? `inset 0 0 0 1px color-mix(in srgb, ${light} 35%, transparent)` : undefined,
           } as React.CSSProperties
@@ -160,7 +168,7 @@ export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle 
       >
         {flow ? (
           <>
-            <div className={layer} style={{ WebkitMaskImage: SPILL_MASK, maskImage: SPILL_MASK }}>
+            <div className={layer} style={{ ...EDGE_FADE, opacity: 0.35 }}>
               {spinner(0)}
             </div>
             <div className={layer} style={RING_STYLE}>
