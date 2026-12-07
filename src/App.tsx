@@ -223,7 +223,7 @@ export default function App() {
     return () => clearTimeout(t)
   }, [overlay])
 
-  const lyrics = useRomanized(lyricsResult.status === 'ok' ? lyricsResult.lyrics : null, settings.romanize)
+  const lyrics = useRomanized(lyricsResult.status === 'ok' ? lyricsResult.lyrics : null, settings.englishLetters)
   const message = statusMessage(lyricsResult)
   const font = fontFor(theme)
 

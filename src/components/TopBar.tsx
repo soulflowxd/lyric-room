@@ -692,8 +692,8 @@ export function TopBar(p: Props) {
               <label className="flex items-center justify-between gap-4 text-sm">
                 English letters
                 <Switch.Root
-                  checked={p.settings.romanize}
-                  onCheckedChange={(v) => p.update({ romanize: v })}
+                  checked={p.settings.englishLetters}
+                  onCheckedChange={(v) => p.update({ englishLetters: v })}
                   className="relative h-6 w-10 shrink-0 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
                 >
                   <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
