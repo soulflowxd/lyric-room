@@ -2,13 +2,23 @@
 
 A desktop app for Windows and macOS that shows the lyrics of whatever Spotify is playing, synced to the song, in one of 26 visual styles that react to the music.
 
-## Download
+## Install on Windows
 
-Grab `Lyric-Room_x.y.z_x64-setup.exe` from the [latest release](../../releases/latest) and run it. Windows SmartScreen may warn because the installer isn't code-signed: click **More info → Run anyway**.
+Windows 10 or 11, 64-bit.
 
-Then open Spotify, play something, and the lyrics appear. With nothing playing, a demo track runs.
+1. Download `Lyric-Room_x.y.z_x64-setup.exe` from the [latest release](../../releases/latest) (under **Assets**).
+2. Run it. The installer isn't code-signed, so Windows SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
+3. Follow the installer. It installs for your user only (no admin rights needed) and adds Lyric Room to the Start menu.
+4. Open Spotify on this PC and play something. The lyrics appear right away. With nothing playing, a demo track runs.
 
-## Mac
+To update, download the newer installer and run it; it replaces the old version and keeps your settings. To uninstall, go to **Settings → Apps → Installed apps → Lyric Room → Uninstall**.
+
+Handy on Windows:
+
+- **Ctrl+Shift+M** turns the miniplayer (a small always-on-top card) on and off, and **Ctrl+Shift+L** the full-screen overlay.
+- While it runs, Lyric Room has a tray icon: click it to bring the window back (handy in overlay or miniplayer mode), or right-click it for the miniplayer, overlay and Quit. Closing the window quits the app.
+
+## Install on Mac
 
 1. Download `Lyric-Room_x.y.z_universal.dmg` from the [latest release](../../releases/latest). It runs on Apple Silicon and Intel Macs (macOS 11 or later).
 2. Open the .dmg and drag **Lyric Room** to **Applications**.
@@ -18,7 +28,7 @@ Then open Spotify, play something, and the lyrics appear. With nothing playing, 
 Differences on Mac:
 
 - The visuals move to a built-in beat instead of listening to the audio (macOS doesn't let apps hear system audio without extra permissions).
-- The overlay shortcut is **Cmd+Shift+L**. Lyric Room lives in the menu bar when its window is closed; click the Dock icon or the menu bar icon to bring it back.
+- The shortcuts use Cmd instead of Ctrl: **Cmd+Shift+M** for the miniplayer and **Cmd+Shift+L** for the overlay. Lyric Room lives in the menu bar when its window is closed; click the Dock icon or the menu bar icon to bring it back.
 - Phone mode (Spotify sign-in, below) works the same; the sign-in is stored in the macOS Keychain.
 
 ## Styles
@@ -45,7 +55,7 @@ Lyric Room can also follow Spotify when it plays on another device, such as your
 
 If Spotify is playing on this PC, that always wins (it's more precise and the visuals hear the real audio). With Spotify on another device, the visuals follow a gentle built-in beat instead.
 
-**Privacy:** sign-in uses OAuth with PKCE, so there's no client secret. Lyric Room only asks to read what's playing (`user-read-currently-playing`, `user-read-playback-state`). The refresh token is stored in Windows Credential Manager (on Mac, the Keychain), never in a file or browser storage, and **Disconnect** deletes it. Only `accounts.spotify.com` and `api.spotify.com` are contacted, plus Spotify's image servers (`*.scdn.co`, `*.spotifycdn.com`) for the album cover.
+**Privacy:** sign-in uses OAuth with PKCE, so there's no client secret. Lyric Room asks to read what's playing (`user-read-currently-playing`, `user-read-playback-state`) and to control playback and volume from its buttons (`user-modify-playback-state`). The refresh token is stored in Windows Credential Manager (on Mac, the Keychain), never in a file or browser storage, and **Disconnect** deletes it. Only `accounts.spotify.com` and `api.spotify.com` are contacted, plus Spotify's image servers (`*.scdn.co`, `*.spotifycdn.com`) for the album cover.
 
 ## Build from source
 
@@ -59,4 +69,4 @@ bunx tauri build    # make the installer in src-tauri/target/release/bundle/nsis
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the Windows installer and a universal macOS .dmg and attaches both to that tag's GitHub release.
 
-Built with Tauri 2, React 19, Vite, Tailwind, Radix and Motion. Fonts are bundled locally via Fontsource.
+Built with Tauri 2, React 19, Vite, Tailwind, Radix and Motion. Fonts are bundled with the app, never loaded from a web font service. The app font, Allo Sharp, is Allo with its corners sharpened, under the SIL Open Font License (see `src/assets/fonts/allo-sharp/OFL.txt`).
