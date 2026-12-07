@@ -754,22 +754,6 @@ export function TopBar(p: Props) {
               Reset size
             </button>
             <div className="mt-4 border-t border-white/10 pt-4">
-              <SpeedSlider
-                label="Animation speed"
-                hint="How fast words and lines move in every style."
-                range={ANIM_SPEED}
-                value={p.settings.animSpeed}
-                onChange={(animSpeed) => p.update({ animSpeed })}
-              />
-              <SpeedSlider
-                label="Visualizer speed"
-                hint="Slow the visualizers down if they're too busy."
-                range={VIZ_SPEED}
-                value={p.settings.vizSpeed}
-                onChange={(vizSpeed) => p.update({ vizSpeed })}
-              />
-            </div>
-            <div className="mt-4 border-t border-white/10 pt-4">
               <label className="flex items-center justify-between gap-4 text-sm">
                 English letters
                 <Switch.Root
@@ -893,6 +877,22 @@ export function TopBar(p: Props) {
             {remoteActive && (
               <PhoneSync value={p.settings.remoteSyncMs} onChange={(ms) => p.update({ remoteSyncMs: ms })} />
             )}
+            <div className="mt-4 border-t border-white/10 pt-4">
+              <SpeedSlider
+                label="Animation speed"
+                hint="How fast words and lines move in every style."
+                range={ANIM_SPEED}
+                value={p.settings.animSpeed}
+                onChange={(animSpeed) => p.update({ animSpeed })}
+              />
+              <SpeedSlider
+                label="Visualizer speed"
+                hint="Slow the visualizers down if they're too busy."
+                range={VIZ_SPEED}
+                value={p.settings.vizSpeed}
+                onChange={(vizSpeed) => p.update({ vizSpeed })}
+              />
+            </div>
           </Panel>
 
           {p.secondScreen ? (

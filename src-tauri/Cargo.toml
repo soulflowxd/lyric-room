@@ -1,6 +1,6 @@
 [package]
 name = "lyric-room"
-version = "0.5.2"
+version = "0.5.3"
 description = "Synced lyrics for whatever is playing"
 authors = []
 license = ""
