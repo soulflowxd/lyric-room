@@ -12,6 +12,7 @@ import { ClockProvider } from './lib/clock'
 import { useTransport } from './lib/control'
 import { resolveFont } from './lib/customFonts'
 import { demoLyrics, SAMPLE_ID } from './lib/demo'
+import { useRomanized } from './lib/romanize'
 import { desktop, overlayShortcut, useFrameRadius, useMini, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
 import { useOnboarding } from './lib/onboarding'
@@ -23,7 +24,7 @@ import { useSettings } from './lib/settings'
 import { isValidClientId, useSpotify } from './lib/spotify'
 import type { Palette, ThemeDef } from './lib/types'
 import { THEMES, themeById } from './themes'
-import { visualizerById } from './visualizers'
+import { VISUALIZERS, visualizerById } from './visualizers'
 
 const IDLE_MS = 2500
 /** How long each style shows during "Preview all styles". */
@@ -71,7 +72,11 @@ export default function App() {
   const theme = touring
     ? THEMES[tourIndex % THEMES.length]
     : themeById(settings.themeId)
-  const viz = visualizerById(settings.visualizer)
+  const chosenViz = visualizerById(settings.visualizer)
+  // A song with no words gets a visualizer of its own (the chosen one, else the first) instead of an empty screen.
+  // The fallback one runs on the built-in pulse: system audio is only captured when you pick a visualizer.
+  const instrumental = lyricsResult.status === 'instrumental'
+  const viz = chosenViz ?? (instrumental ? VISUALIZERS[0] : null)
   const artPalette = useArtPalette(settings.matchArt ? state.track.artUrl : null)
   const offset = settings.offsets[state.track.id] ?? 0
 
@@ -102,8 +107,8 @@ export default function App() {
   }, [])
   useEffect(() => {
     // The miniplayer shows the same style, visualizer and glow, so it listens too.
-    desktop.setAudioCapture((viz !== null || settings.glow !== 'off') && (pageVisible || overlay || mini) && !remote).catch(console.error)
-  }, [viz, settings.glow, pageVisible, overlay, remote, mini])
+    desktop.setAudioCapture((chosenViz !== null || settings.glow !== 'off') && (pageVisible || overlay || mini) && !remote).catch(console.error)
+  }, [chosenViz, settings.glow, pageVisible, overlay, remote, mini])
 
   // Tour: advance every TOUR_MS.
   useEffect(() => {
@@ -218,7 +223,7 @@ export default function App() {
     return () => clearTimeout(t)
   }, [overlay])
 
-  const lyrics = lyricsResult.status === 'ok' ? lyricsResult.lyrics : null
+  const lyrics = useRomanized(lyricsResult.status === 'ok' ? lyricsResult.lyrics : null, settings.romanize)
   const message = statusMessage(lyricsResult)
   const font = fontFor(theme)
 
@@ -272,12 +277,16 @@ export default function App() {
   if (mini) {
     return (
       <ClockProvider value={getTime}>
-        <AudioProvider playing={state.playing} enabled={viz !== null && !remote}>
+        <AudioProvider playing={state.playing} enabled={chosenViz !== null && !remote}>
           <MiniPlayer
             track={state.track}
             background={viz ? basePalette.bg : themePalette.bg}
             t={transport}
             getPosition={getPos}
+            themeId={theme.id}
+            onTheme={(id) => update({ themeId: id })}
+            visualizerId={chosenViz?.id ?? null}
+            onVisualizer={(id) => update({ visualizer: id })}
           >
             {stage}
             {glow}
@@ -290,7 +299,7 @@ export default function App() {
   return (
     <ClockProvider value={getTime}>
       <SeekLineProvider value={transport.canSeek && !overlay ? seekLyric : null}>
-      <AudioProvider playing={state.playing} enabled={viz !== null && !remote}>
+      <AudioProvider playing={state.playing} enabled={chosenViz !== null && !remote}>
         <main
           className="fixed inset-0 overflow-hidden"
           style={
@@ -342,7 +351,7 @@ export default function App() {
                   vizPalette={basePalette}
                   fontFor={fontFor}
                   themeId={settings.themeId}
-                  visualizerId={viz?.id ?? null}
+                  visualizerId={chosenViz?.id ?? null}
                   onTheme={(id) => {
                     update({ themeId: id })
                     // Picking a style closes the library so you see it straight away.

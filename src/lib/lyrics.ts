@@ -43,55 +43,100 @@ async function getJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
   return (await res.json()) as T
 }
 
-/** Players often report "Artist A, Artist B"; LRCLIB usually indexes the primary artist. */
-const primaryArtist = (a: string) => a.split(/,|&| feat\.? | ft\.? /i)[0].trim()
+/**
+ * Players often report "Artist A, Artist B". LRCLIB may index the song under any of them
+ * (a Bollywood song can be filed under the composer or the singer), so each one gets a try.
+ */
+const artistsOf = (a: string) => [
+  ...new Set(
+    a
+      // "&" and "/" only with spaces around them, so "AC/DC" stays one name.
+      .split(/,|\s&\s|\s\/\s| feat\.? | ft\.? /i)
+      .map((x) => x.trim())
+      .filter(Boolean),
+  ),
+]
 
-/** Strip suffixes like " - Remastered 2011" or " (feat. X)" that rarely match the database. */
+/** Strip suffixes like " - Remastered 2011", " (feat. X)" or ' (From "Film")' that rarely match the database. */
 const cleanTitle = (t: string) =>
   t
     .replace(/\s+-\s+(.*(remaster|version|edit|mix|live|mono|stereo).*)$/i, '')
     .replace(/\s*\((feat|ft|with)\.?[^)]*\)/i, '')
+    .replace(/\s*[-(]\s*from\s+["\u201C][^"\u201D]*["\u201D]\s*\)?/i, '')
     .trim()
 
-async function lookup(track: Track, signal: AbortSignal): Promise<LyricsResult> {
+/** At most this many artists are tried, so a long credit list can't fire a burst of requests. */
+const MAX_ARTISTS = 3
+
+export async function lookup(track: Track, signal: AbortSignal): Promise<LyricsResult> {
   const secs = Math.round(track.durationMs / 1000)
-  const attempts = [
-    { t: track.title, a: track.artist },
-    { t: cleanTitle(track.title), a: primaryArtist(track.artist) },
-  ]
-  for (const { t, a } of attempts) {
-    const q = new URLSearchParams({ track_name: t, artist_name: a })
-    if (track.album) q.set('album_name', track.album)
-    if (secs > 0) q.set('duration', String(secs))
-    const rec = await getJson<LrclibRecord>(`${API}/get?${q}`, signal)
-    if (rec) {
-      const r = fromRecord(rec, track.durationMs)
-      if (r.status !== 'missing') return r
+  // Some uploads wrongly mark a sung song as instrumental (often under the composer's name).
+  // Only believe "instrumental" when no other upload of the same song has lyrics.
+  let instrumental = false
+  // The first request's failure is the lookup's failure (offline, outage). Extra requests
+  // failing later must not throw away what was already found.
+  let failure: unknown = null
+  const extra = async <T,>(url: string): Promise<T | null> => {
+    try {
+      return await getJson<T>(url, signal)
+    } catch (err) {
+      if (signal.aborted) throw err
+      failure ??= err
+      return null
     }
   }
 
-  // Fuzzy search fallback: prefer synced results with a close duration.
-  const q = new URLSearchParams({ track_name: cleanTitle(track.title), artist_name: primaryArtist(track.artist) })
-  let list = (await getJson<LrclibRecord[]>(`${API}/search?${q}`, signal)) ?? []
-  if (!list.length) {
-    // Broader free-text search ("title artist") catches odd artist/title splits.
-    const q2 = new URLSearchParams({ q: `${cleanTitle(track.title)} ${primaryArtist(track.artist)}` })
-    list = (await getJson<LrclibRecord[]>(`${API}/search?${q2}`, signal)) ?? []
+  const artists = artistsOf(track.artist).slice(0, MAX_ARTISTS)
+  const attempts = [{ t: track.title, a: track.artist }, ...artists.map((a) => ({ t: cleanTitle(track.title), a }))]
+  const tried = new Set<string>()
+  for (const { t, a } of attempts) {
+    const id = t + '\u001f' + a
+    if (tried.has(id)) continue
+    const first = tried.size === 0
+    tried.add(id)
+    const q = new URLSearchParams({ track_name: t, artist_name: a })
+    if (track.album) q.set('album_name', track.album)
+    if (secs > 0) q.set('duration', String(secs))
+    // Extra attempts only ask LRCLIB's own database, not the outside sources it checks on a miss.
+    const rec = first
+      ? await getJson<LrclibRecord>(API + '/get?' + q, signal)
+      : await extra<LrclibRecord>(API + '/get-cached?' + q)
+    if (!rec) continue
+    const r = fromRecord(rec, track.durationMs)
+    if (r.status === 'ok') return r
+    if (r.status === 'instrumental') instrumental = true
+  }
+
+  // Fuzzy search fallback, per artist, then free text ("title artist") for odd artist/title splits.
+  const list: LrclibRecord[] = []
+  for (const a of artists) {
+    const q = new URLSearchParams({ track_name: cleanTitle(track.title), artist_name: a })
+    list.push(...((await extra<LrclibRecord[]>(API + '/search?' + q)) ?? []))
+  }
+  const hasLyrics = (r: LrclibRecord) => !r.instrumental && Boolean(r.syncedLyrics?.trim() || r.plainLyrics?.trim())
+  if (!list.some(hasLyrics)) {
+    const q2 = new URLSearchParams({ q: cleanTitle(track.title) + ' ' + (artists[0] ?? '') })
+    list.push(...((await extra<LrclibRecord[]>(API + '/search?' + q2)) ?? []))
   }
   const want = cleanTitle(track.title).toLowerCase()
+  const credited = new Set(artists.map((a) => a.toLowerCase()))
+  const sameTitle = (r: LrclibRecord) => cleanTitle(r.trackName).toLowerCase() === want
+  const sameSong = (r: LrclibRecord) => sameTitle(r) && artistsOf(r.artistName).some((a) => credited.has(a.toLowerCase()))
   // Popular songs have many uploads with slightly different lengths (radio edit, single, album...).
   // Prefer the same title, then the synced version closest in length, within 20s.
   const diff = (r: LrclibRecord) => (secs > 0 && r.duration ? Math.abs(r.duration - secs) : 0)
   const candidates = list
     .filter((r) => diff(r) <= 20)
-    .sort(
-      (a, b) =>
-        Number(cleanTitle(b.trackName).toLowerCase() === want) - Number(cleanTitle(a.trackName).toLowerCase() === want) ||
-        diff(a) - diff(b),
-    )
-  const best =
-    candidates.find((r) => r.syncedLyrics) ?? candidates.find((r) => r.plainLyrics || r.instrumental)
-  return best ? fromRecord(best, track.durationMs) : { status: 'missing' }
+    .sort((a, b) => Number(sameTitle(b)) - Number(sameTitle(a)) || diff(a) - diff(b))
+  if (candidates.some((r) => r.instrumental)) instrumental = true
+  // Once an upload says "instrumental", only lyrics for the very same song (same title and a
+  // credited artist) can overrule it, so a real instrumental never borrows another song's words.
+  const allowed = (r: LrclibRecord) => hasLyrics(r) && (!instrumental || sameSong(r))
+  const best = candidates.find((r) => allowed(r) && r.syncedLyrics?.trim()) ?? candidates.find(allowed)
+  if (best) return fromRecord(best, track.durationMs)
+  if (instrumental) return { status: 'instrumental' }
+  if (failure) throw failure
+  return { status: 'missing' }
 }
 
 /** Ads and podcasts-without-artist have nothing to look up, and fuzzy search would match a random song. */

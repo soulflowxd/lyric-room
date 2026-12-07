@@ -40,6 +40,8 @@ export type Settings = {
   artIntro: boolean
   /** How much the Messages style moves. */
   messagesMotion: MessagesMotion
+  /** Show lyrics in other scripts (Japanese, Korean, Hindi…) in English letters. */
+  romanize: boolean
   /** Client ID of the user's own Spotify developer app (not a secret). Tokens never live here. */
   spotifyClientId: string
 }
@@ -85,6 +87,7 @@ export const defaults: Settings = {
   glow: 'song',
   artIntro: true,
   messagesMotion: 'lively',
+  romanize: false,
   spotifyClientId: '',
 }
 
@@ -110,6 +113,7 @@ function parse(raw: string | null): Settings {
           : null,
       remoteSyncMs: clampRemoteSync(parsed.remoteSyncMs),
       messagesMotion: parsed.messagesMotion === 'calm' ? 'calm' : defaults.messagesMotion,
+      romanize: parsed.romanize === true,
     }
   } catch {
     return defaults

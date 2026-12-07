@@ -1,10 +1,13 @@
+import * as Popover from '@radix-ui/react-popover'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { clsx } from 'clsx'
-import { Maximize2, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
+import { Check, Maximize2, Palette, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect, useState, type PointerEvent, type ReactNode } from 'react'
 import type { Transport } from '../lib/control'
 import { desktop, miniShortcut } from '../lib/desktop'
 import type { Track } from '../lib/types'
+import { THEMES } from '../themes'
+import { VISUALIZERS } from '../visualizers'
 
 function MiniButton({
   label,
@@ -47,6 +50,87 @@ function MiniButton({
   )
 }
 
+const pickerRow = (on: boolean) =>
+  clsx(
+    'press flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm outline-none',
+    'hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60',
+    on ? 'text-white' : 'text-white/70',
+  )
+
+function PickerList<T extends string | null>({
+  label,
+  items,
+  value,
+  onPick,
+}: {
+  label: string
+  items: { id: T; name: string }[]
+  value: T
+  onPick: (id: T) => void
+}) {
+  return (
+    <div role="group" aria-label={label}>
+      <div className="px-2 pt-2 pb-1 text-xs font-medium tracking-wide text-white/50 uppercase">{label}</div>
+      {items.map((it) => (
+        <button key={it.id ?? 'none'} type="button" aria-pressed={it.id === value} className={pickerRow(it.id === value)} onClick={() => onPick(it.id)}>
+          <span className="min-w-0 flex-1 truncate">{it.name}</span>
+          {it.id === value && <Check className="size-[1em] shrink-0" aria-hidden />}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** Style and visualizer, picked without leaving the miniplayer. Scrolls when the card is small. */
+function StylePicker({
+  themeId,
+  onTheme,
+  visualizerId,
+  onVisualizer,
+  open,
+  onOpenChange,
+}: {
+  themeId: string
+  onTheme: (id: string) => void
+  visualizerId: string | null
+  onVisualizer: (id: string | null) => void
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  return (
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          aria-label="Change style"
+          className="press grid size-8 shrink-0 place-items-center rounded-lg text-sm text-white/80 outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60"
+        >
+          <Palette className="size-[1em]" aria-hidden />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          aria-label="Style and visualizer"
+          sideOffset={4}
+          align="end"
+          collisionPadding={8}
+          // Stop the card's drag handler from grabbing clicks inside the list.
+          onPointerDown={(e) => e.stopPropagation()}
+          className="z-50 max-h-(--radix-popover-content-available-height) w-48 overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[rgb(28_28_28)] p-2 text-white outline-none"
+        >
+          <PickerList label="Style" items={THEMES} value={themeId} onPick={onTheme} />
+          <PickerList
+            label="Visualizer"
+            items={[{ id: null, name: 'None' }, ...VISUALIZERS]}
+            value={visualizerId}
+            onPick={onVisualizer}
+          />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
+
 /**
  * The miniplayer: a small always-on-top card (the backend sizes and places the window) that plays
  * the same scene as the full window. The title and controls fade in on hover, on keyboard focus
@@ -58,6 +142,10 @@ export function MiniPlayer({
   background,
   t,
   getPosition,
+  themeId,
+  onTheme,
+  visualizerId,
+  onVisualizer,
   children,
 }: {
   track: Track
@@ -65,6 +153,10 @@ export function MiniPlayer({
   background: string
   t: Transport
   getPosition: () => number
+  themeId: string
+  onTheme: (id: string) => void
+  visualizerId: string | null
+  onVisualizer: (id: string | null) => void
   /** The scene: style, visualizer and glow. */
   children: ReactNode
 }) {
@@ -74,6 +166,7 @@ export function MiniPlayer({
     return () => clearInterval(id)
   }, [getPosition])
   const progress = Math.min(1, Math.max(0, pos / Math.max(1, t.durationMs)))
+  const [picking, setPicking] = useState(false)
   const expand = () => desktop.setMini(false).catch(console.error)
 
   const startDrag = (e: PointerEvent) => {
@@ -88,7 +181,8 @@ export function MiniPlayer({
   const chrome = clsx(
     'absolute inset-x-0 z-30 flex items-center gap-2 px-4 transition-opacity duration-200 ease-out',
     'group-hover:opacity-100 group-focus-within:opacity-100',
-    t.playing ? 'opacity-0' : 'opacity-100',
+    // The picker opens in a portal, outside the card's hover: keep the controls up while it's open.
+    t.playing && !picking ? 'opacity-0' : 'opacity-100',
   )
 
   return (
@@ -113,6 +207,14 @@ export function MiniPlayer({
             <span className="font-medium text-white">{track.title}</span>
             {track.artist ? ` · ${track.artist}` : ''}
           </div>
+          <StylePicker
+            themeId={themeId}
+            onTheme={onTheme}
+            visualizerId={visualizerId}
+            onVisualizer={onVisualizer}
+            open={picking}
+            onOpenChange={setPicking}
+          />
           <Tooltip.Root>
             <Tooltip.Trigger asChild>
               <button

@@ -688,6 +688,21 @@ export function TopBar(p: Props) {
             >
               Reset size
             </button>
+            <div className="mt-4 border-t border-white/10 pt-4">
+              <label className="flex items-center justify-between gap-4 text-sm">
+                English letters
+                <Switch.Root
+                  checked={p.settings.romanize}
+                  onCheckedChange={(v) => p.update({ romanize: v })}
+                  className="relative h-6 w-10 shrink-0 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+                </Switch.Root>
+              </label>
+              <p className="pt-1 text-xs text-white/60">
+                Shows Japanese, Korean, Chinese, Hindi, Arabic, Russian and other lyrics in English letters, so you can sing along.
+              </p>
+            </div>
             {p.settings.themeId === 'messages' && (
               <div className="mt-4 border-t border-white/10 pt-4">
                 <label className="flex items-center justify-between gap-4 text-sm">
