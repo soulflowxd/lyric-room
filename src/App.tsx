@@ -75,10 +75,18 @@ export default function App() {
     ? THEMES[tourIndex % THEMES.length]
     : themeById(settings.themeId)
   const chosenViz = visualizerById(settings.visualizer)
-  // A song with no words gets a visualizer of its own (the chosen one, else the first) instead of an empty screen.
+  // A song without synced lyrics (instrumental, none found, couldn't fetch, or plain text only)
+  // gets a visualizer of its own (the chosen one, else the first) instead of a still screen.
+  // Not while lyrics are still loading, so a synced song doesn't flash one first.
   // The fallback one runs on the built-in pulse: system audio is only captured when you pick a visualizer.
-  const instrumental = lyricsResult.status === 'instrumental'
-  const viz = chosenViz ?? (instrumental ? VISUALIZERS[0] : null)
+  // While the next song's lyrics load, keep the last answer, so two songs in a row without
+  // synced lyrics don't restart the visualizer in between.
+  const loadingLyrics = lyricsResult.status === 'loading'
+  const noSyncedNow = lyricsResult.status === 'ok' ? !lyricsResult.lyrics.synced : !loadingLyrics
+  const [heldNoSynced, setHeldNoSynced] = useState(false)
+  if (!loadingLyrics && noSyncedNow !== heldNoSynced) setHeldNoSynced(noSyncedNow)
+  const noSyncedLyrics = loadingLyrics ? heldNoSynced : noSyncedNow
+  const viz = chosenViz ?? (noSyncedLyrics ? VISUALIZERS[0] : null)
   useEffect(() => setSpeeds(settings.animSpeed, settings.vizSpeed), [settings.animSpeed, settings.vizSpeed])
   const artPalette = useArtPalette(settings.matchArt ? state.track.artUrl : null)
   const offset = settings.offsets[state.track.id] ?? 0

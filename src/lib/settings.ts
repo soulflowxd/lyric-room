@@ -91,7 +91,7 @@ export const defaults: Settings = {
   remoteSyncMs: 0,
   forceDemo: false,
   visualizer: null,
-  glow: 'song',
+  glow: 'flow',
   artIntro: true,
   messagesMotion: 'lively',
   englishLetters: true,

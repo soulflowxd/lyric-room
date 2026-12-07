@@ -9,11 +9,25 @@ const EDGE_MASK = [
   'linear-gradient(to bottom, #000, transparent var(--w), transparent calc(100% - var(--w)), #000)',
 ].join(', ')
 
-/** "Flow" mask: a bright line right at the edge (--line) with a soft spill inward (--w). */
-const LINE_MASK = [
-  'linear-gradient(to right, #000, #000 var(--line), rgb(0 0 0 / 0.35) calc(var(--line) + 1px), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35) calc(100% - var(--line) - 1px), #000 calc(100% - var(--line)), #000)',
-  'linear-gradient(to bottom, #000, #000 var(--line), rgb(0 0 0 / 0.35) calc(var(--line) + 1px), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35) calc(100% - var(--line) - 1px), #000 calc(100% - var(--line)), #000)',
+/** "Flow" spill: a soft wash from the edge inward (--w). The bright line is drawn separately. */
+const SPILL_MASK = [
+  'linear-gradient(to right, rgb(0 0 0 / 0.35), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35))',
+  'linear-gradient(to bottom, rgb(0 0 0 / 0.35), transparent var(--w), transparent calc(100% - var(--w)), rgb(0 0 0 / 0.35))',
 ].join(', ')
+
+/**
+ * "Flow" line: everything but the content box, i.e. a ring as thick as the padding (--line).
+ * Unlike straight gradients, the ring bends with the rounded corners instead of being cut off.
+ */
+const RING_STYLE: React.CSSProperties = {
+  padding: 'var(--line)',
+  WebkitMaskImage: 'linear-gradient(#000 0 0), linear-gradient(#000 0 0)',
+  maskImage: 'linear-gradient(#000 0 0), linear-gradient(#000 0 0)',
+  WebkitMaskClip: 'content-box, border-box',
+  maskClip: 'content-box, border-box',
+  WebkitMaskComposite: 'xor',
+  maskComposite: 'exclude',
+}
 
 const RAINBOW = 'conic-gradient(#ff3b5c, #ff9f1c, #ffe14a, #3ddc84, #22d3ee, #4f7cff, #b15cff, #ff3b5c)'
 /** One full turn of the rainbow, at normal loudness. */
@@ -41,7 +55,8 @@ export type GlowStyle = 'song' | 'rainbow' | 'flow'
 export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle }) {
   const ref = useRef<HTMLDivElement>(null)
   const audio = useAudioRef()
-  const spinRef = useRef<HTMLDivElement>(null)
+  // Flow has two turning layers (spill and line) that must stay in step; rainbow has one.
+  const spinRefs = useRef<(HTMLDivElement | null)[]>([])
 
   useEffect(() => {
     const el = ref.current
@@ -49,15 +64,21 @@ export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle 
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
     // Turning modes: an oversized conic layer rotated by the compositor, so there is no
     // per-frame gradient repaint and no React re-render.
-    const spin = spinRef.current?.animate([{ rotate: '0turn' }, { rotate: '1turn' }], {
-      duration: mode === 'flow' ? FLOW_MS : SPIN_MS,
-      iterations: Infinity,
-      easing: 'linear',
-    })
+    const spins = spinRefs.current
+      .filter((s): s is HTMLDivElement => s !== null)
+      .map((s) =>
+        s.animate([{ rotate: '0turn' }, { rotate: '1turn' }], {
+          duration: mode === 'flow' ? FLOW_MS : SPIN_MS,
+          iterations: Infinity,
+          easing: 'linear',
+        }),
+      )
+    const spin = spins.length > 0
     const applyMotion = () => {
-      if (!spin) return
-      if (mq.matches) spin.pause()
-      else spin.play()
+      for (const s of spins) {
+        if (mq.matches) s.pause()
+        else s.play()
+      }
     }
     applyMotion()
     mq.addEventListener('change', applyMotion)
@@ -78,7 +99,7 @@ export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle 
         // Relative threshold, so very slow speeds settle on the asked rate too.
         if (Math.abs(want - rate) > 0.05 * want) {
           rate += (want - rate) * 0.2
-          spin.updatePlaybackRate(rate)
+          for (const s of spins) s.updatePlaybackRate(rate)
         }
       }
       raf = requestAnimationFrame(tick)
@@ -87,7 +108,7 @@ export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle 
     return () => {
       cancelAnimationFrame(raf)
       mq.removeEventListener('change', applyMotion)
-      spin?.cancel()
+      for (const s of spins) s.cancel()
     }
   }, [audio, mode])
 
@@ -95,6 +116,27 @@ export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle 
     const flow = mode === 'flow'
     // Flow uses the song's highlight pushed toward white, so it reads as light rather than paint.
     const light = `color-mix(in srgb, ${palette.highlight} 40%, white)`
+    const background = flow ? flowGradient(light) : RAINBOW
+    // Square big enough to cover the window at any rotation (150vmax > the diagonal), centred.
+    const spinner = (i: number) => (
+      <div
+        ref={(n) => {
+          spinRefs.current[i] = n
+        }}
+        style={{
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          width: '150vmax',
+          height: '150vmax',
+          marginLeft: '-75vmax',
+          marginTop: '-75vmax',
+          background,
+          willChange: 'rotate',
+        }}
+      />
+    )
+    const layer = 'absolute inset-0 overflow-hidden rounded-[inherit]'
     return (
       <div
         ref={ref}
@@ -103,32 +145,31 @@ export function EdgeGlow({ palette, mode }: { palette: Palette; mode: GlowStyle 
         style={
           {
             '--g': 0.4,
-            '--line': 'calc(2px + 2px * var(--g))',
+            // Fixed: it's the ring's padding, so changing it per frame would mean a layout pass per frame.
+            // The beat shows through the opacity instead.
+            '--line': '3px',
             '--w': flow ? 'calc(24px + 48px * var(--g))' : 'calc(40px + 72px * var(--g))',
             borderRadius: 'var(--frame-radius, 0px)',
             opacity: flow ? 'calc(0.6 + 0.4 * var(--g))' : 'calc(0.35 + 0.65 * var(--g))',
-            WebkitMaskImage: flow ? LINE_MASK : EDGE_MASK,
-            maskImage: flow ? LINE_MASK : EDGE_MASK,
+            WebkitMaskImage: flow ? undefined : EDGE_MASK,
+            maskImage: flow ? undefined : EDGE_MASK,
             // Flow: a faint steady line all the way round, like the edge of a lit screen.
             boxShadow: flow ? `inset 0 0 0 1px color-mix(in srgb, ${light} 35%, transparent)` : undefined,
           } as React.CSSProperties
         }
       >
-        {/* Square big enough to cover the window at any rotation (150vmax > the diagonal), centred. */}
-        <div
-          ref={spinRef}
-          style={{
-            position: 'absolute',
-            left: '50%',
-            top: '50%',
-            width: '150vmax',
-            height: '150vmax',
-            marginLeft: '-75vmax',
-            marginTop: '-75vmax',
-            background: flow ? flowGradient(light) : RAINBOW,
-            willChange: 'rotate',
-          }}
-        />
+        {flow ? (
+          <>
+            <div className={layer} style={{ WebkitMaskImage: SPILL_MASK, maskImage: SPILL_MASK }}>
+              {spinner(0)}
+            </div>
+            <div className={layer} style={RING_STYLE}>
+              {spinner(1)}
+            </div>
+          </>
+        ) : (
+          spinner(0)
+        )}
       </div>
     )
   }

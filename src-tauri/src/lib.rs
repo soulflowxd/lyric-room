@@ -42,8 +42,8 @@ struct ViewState {
 const MIN_W: f64 = 640.0;
 const MIN_H: f64 = 320.0;
 /// Miniplayer card size and its gap from the screen edge, in logical pixels.
-const MINI_W: f64 = 480.0;
-const MINI_H: f64 = 240.0;
+const MINI_W: f64 = 320.0;
+const MINI_H: f64 = 320.0;
 const MINI_MARGIN: f64 = 24.0;
 /// Smallest miniplayer: room for the title row and the playback row.
 const MINI_MIN_W: f64 = 224.0;
