@@ -13,6 +13,7 @@ import {
   CircleHelp,
   Clock,
   Layers,
+  ListMusic,
   Copy,
   Maximize2,
   Minus,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { FontPicker } from './FontPicker'
+import { QueuePanel } from './QueuePanel'
 import { RECONNECT_TEXT } from '../lib/control'
 import { credentialStoreName, desktop, miniShortcut, overlayShortcut } from '../lib/desktop'
 import { showTour } from '../lib/onboarding'
@@ -623,6 +625,7 @@ export function TopBar(p: Props) {
     secondary: p.palette.secondary,
   }
   const remoteActive = useActiveSource() === 'remote'
+  const [queueOpen, setQueueOpen] = useState(false)
   return (
     <Tooltip.Provider delayDuration={400}>
       <header
@@ -849,6 +852,16 @@ export function TopBar(p: Props) {
             >
               Reset colours
             </button>
+          </Panel>
+
+          <Panel
+            label="Queue"
+            icon={<ListMusic className="size-4" />}
+            width="w-96"
+            open={queueOpen}
+            onOpenChange={setQueueOpen}
+          >
+            <QueuePanel />
           </Panel>
 
           <Panel label="Lyric timing" tour="settings" icon={<Clock className="size-4" />}>

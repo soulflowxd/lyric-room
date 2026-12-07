@@ -35,6 +35,8 @@ export type SpotifyStatus = {
   canControl: boolean
   /** A playback command was refused: the account isn't Premium. */
   needsPremium: boolean
+  /** The sign-in allows reading the user's playlists (older sign-ins must reconnect). */
+  canReadPlaylists: boolean
 }
 
 type Art = { key: string; dataUrl: string }
@@ -60,6 +62,7 @@ const idle: SpotifyStatus = {
   error: null,
   canControl: false,
   needsPremium: false,
+  canReadPlaylists: false,
 }
 
 /** Spotify Client IDs are 32 hex characters. */

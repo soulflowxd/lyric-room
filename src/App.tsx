@@ -23,6 +23,7 @@ import { isSecondScreen, secondScreen } from './lib/screen'
 import { SeekLineProvider } from './lib/seekLine'
 import { useSettings } from './lib/settings'
 import { isValidClientId, useSpotify } from './lib/spotify'
+import { useQueueSync } from './lib/queue'
 import type { Palette, ThemeDef } from './lib/types'
 import { THEMES, themeById } from './themes'
 import { VISUALIZERS, visualizerById } from './visualizers'
@@ -91,6 +92,7 @@ export default function App() {
   const getPos = useCallback(() => posRef.current(), [])
 
   const transport = useTransport({ state, getPosition, localControls, spotifyStatus: spotify.status })
+  useQueueSync(spotify.status, spotify.now)
   const transportRef = useRef(transport)
   transportRef.current = transport
   // Clicking a lyric line: its start is in lyric time, so add the song's timing offset back.

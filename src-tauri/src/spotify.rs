@@ -19,11 +19,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Notify};
 
+#[path = "spotify_queue.rs"]
+pub mod queue;
+
 pub const REDIRECT_PORT: u16 = 43821;
 pub const REDIRECT_URI: &str = "http://127.0.0.1:43821/callback";
-const SCOPES: &str = "user-read-currently-playing user-read-playback-state user-modify-playback-state";
+const SCOPES: &str = "user-read-currently-playing user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative";
 /// Needed for play/pause, skip and seek. Sessions from before v0.4 don't have it.
 const CONTROL_SCOPE: &str = "user-modify-playback-state";
+/// Needed to list the user's playlists in the queue panel. Sessions from before v0.6 don't have it.
+const PLAYLIST_SCOPE: &str = "playlist-read-private";
 const AUTH_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const API: &str = "https://api.spotify.com/v1";
@@ -72,6 +77,8 @@ pub struct Status {
     pub can_control: bool,
     /// A playback command was refused because the account isn't Premium.
     pub needs_premium: bool,
+    /// The sign-in includes permission to read the user's playlists (`playlist-read-private`).
+    pub can_read_playlists: bool,
 }
 
 #[derive(Serialize)]
@@ -867,6 +874,7 @@ async fn login(app: &AppHandle, client_id: &str, cancel: oneshot::Receiver<()>) 
     .map_err(|e| e.message())?;
     let refresh = tokens.refresh.ok_or("Spotify didn't return a refresh token.")?;
     let can_control = has_scope(tokens.scope.as_deref(), CONTROL_SCOPE);
+    let can_read_playlists = has_scope(tokens.scope.as_deref(), PLAYLIST_SCOPE);
     let stored = Stored { client_id: client_id.to_string(), refresh_token: refresh, scope: tokens.scope.clone() };
     let user = fetch_user(&tokens.access.token).await;
 
@@ -887,7 +895,7 @@ async fn login(app: &AppHandle, client_id: &str, cancel: oneshot::Receiver<()>) 
         // `connecting` is cleared by spotify_connect once this returns.
         g.pending = None;
         g.force_snap = false;
-        g.status = Status { connected: true, connecting: true, user, device: None, error: None, can_control, needs_premium: false };
+        g.status = Status { connected: true, connecting: true, user, device: None, error: None, can_control, needs_premium: false, can_read_playlists };
     }
     st.wake.notify_one();
     Ok(())
@@ -1292,8 +1300,10 @@ async fn ensure_token(app: &AppHandle) -> Result<(String, u64), ApiError> {
         let mut status_changed = false;
         if let Some(scope) = &tokens.scope {
             let can = has_scope(Some(scope), CONTROL_SCOPE);
-            status_changed = g.status.can_control != can;
+            let playlists = has_scope(Some(scope), PLAYLIST_SCOPE);
+            status_changed = g.status.can_control != can || g.status.can_read_playlists != playlists;
             g.status.can_control = can;
+            g.status.can_read_playlists = playlists;
         }
         if let Some(s) = g.session.as_mut() {
             let mut save = false;
@@ -1629,6 +1639,7 @@ pub fn spawn(app: AppHandle) {
             let st = app.state::<SpotifyState>();
             let mut g = st.inner.lock().unwrap();
             g.status.can_control = has_scope(stored.scope.as_deref(), CONTROL_SCOPE);
+            g.status.can_read_playlists = has_scope(stored.scope.as_deref(), PLAYLIST_SCOPE);
             g.session = Some(stored);
             g.status.connected = true;
         }
