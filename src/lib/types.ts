@@ -55,6 +55,8 @@ export type ThemeProps = {
   preview?: boolean
   /** true in desktop overlay mode (transparent, click-through window over other apps). */
   overlay?: boolean
+  /** true in the miniplayer: a small card with no top bar to leave room for. */
+  compact?: boolean
   /** How much motion the theme may use (only Messages reads it so far). Defaults to 'lively'. */
   motionLevel?: 'lively' | 'calm'
 }

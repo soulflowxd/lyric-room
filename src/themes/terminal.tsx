@@ -106,7 +106,7 @@ function Terminal({ lyrics, track, palette, font, scale, overlay, preview }: The
     >
       {/* cq units only resolve against an ANCESTOR container, so sizing lives on this inner wrapper.
           At full size, leave room for the app's auto-hiding 56px top bar. */}
-      <div style={{ position: 'absolute', inset: 0, top: preview ? 0 : 56, fontSize, lineHeight: 1.6 }}>
+      <div style={{ position: 'absolute', inset: 0, top: preview ? 0 : 'var(--top-bar, 56px)', fontSize, lineHeight: 1.6 }}>
         {/* Editor tab strip */}
         <div
           style={{
@@ -141,7 +141,7 @@ function Terminal({ lyrics, track, palette, font, scale, overlay, preview }: The
             // The current line is the last row. Anchor its bottom edge ~88% down the editor area
             // (80% in thumbnails) so most of the screen shows previous lines above it.
             // Editor area = root height - 56px top-bar offset (full size only) - 8cqh tab strip.
-            paddingBottom: synced ? (preview ? 'calc(92cqh * 0.2)' : 'calc((92cqh - 56px) * 0.12)') : '2cqh',
+            paddingBottom: synced ? (preview ? 'calc(92cqh * 0.2)' : 'calc((92cqh - var(--top-bar, 56px)) * 0.12)') : '2cqh',
             paddingTop: '2cqh',
             overflow: 'hidden',
           }}

@@ -196,7 +196,8 @@ function Tail({ side, color }: { side: Side; color: string }) {
   )
 }
 
-function Header({ title, artUrl, preview, transparent }: { title: string; artUrl: string | null; preview: boolean; transparent: boolean }) {
+/** `small`: a one-row header for thumbnails and the miniplayer (no top bar above it). */
+function Header({ title, artUrl, small: preview, transparent }: { title: string; artUrl: string | null; small: boolean; transparent: boolean }) {
   const initials = title
     .split(/\s+/)
     .filter(Boolean)
@@ -229,7 +230,7 @@ function Header({ title, artUrl, preview, transparent }: { title: string; artUrl
     <div
       style={{
         flexShrink: 0,
-        paddingTop: preview ? '0.25em' : 'calc(56px + 0.25em)',
+        paddingTop: preview ? '0.25em' : 'calc(var(--top-bar, 56px) + 0.25em)',
         paddingBottom: preview ? '0.25em' : '0.5em',
         display: 'flex',
         flexDirection: preview ? 'row' : 'column',
@@ -666,7 +667,7 @@ function MaybeLayoutGroup({ on, children }: { on: boolean; children: ReactNode }
   return on ? <LayoutGroup>{children}</LayoutGroup> : <>{children}</>
 }
 
-function Messages({ lyrics, track, palette, font, scale, preview = false, motionLevel = 'lively' }: ThemeProps) {
+function Messages({ lyrics, track, palette, font, scale, preview = false, compact = false, motionLevel = 'lively' }: ThemeProps) {
   const { lineIndex } = useLyricCursor(lyrics)
   const reduce = !!useReducedMotion()
   // Calm is the original thread. Thumbnails, reduced motion and unsynced lyrics always get calm.
@@ -725,7 +726,7 @@ function Messages({ lyrics, track, palette, font, scale, preview = false, motion
         WebkitFontSmoothing: 'antialiased',
       }}
     >
-      <Header title={track?.title ?? 'Now playing'} artUrl={track?.artUrl ?? null} preview={preview} transparent={transparent} />
+      <Header title={track?.title ?? 'Now playing'} artUrl={track?.artUrl ?? null} small={preview || compact} transparent={transparent} />
 
       <div
         ref={listRef}

@@ -99,8 +99,8 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', on)
   }, [])
   useEffect(() => {
-    // The miniplayer shows no visualizer or glow, so it never needs system audio.
-    desktop.setAudioCapture((viz !== null || settings.glow !== 'off') && (pageVisible || overlay) && !remote && !mini).catch(console.error)
+    // The miniplayer shows the same style, visualizer and glow, so it listens too.
+    desktop.setAudioCapture((viz !== null || settings.glow !== 'off') && (pageVisible || overlay || mini) && !remote).catch(console.error)
   }, [viz, settings.glow, pageVisible, overlay, remote, mini])
 
   // Tour: advance every TOUR_MS.
@@ -232,17 +232,55 @@ export default function App() {
         ? { tone: 'live' as const, text: state.playing ? 'Following Spotify' : 'Spotify paused' }
         : { tone: 'other' as const, text: `Following ${state.sourceApp ?? 'media player'}` }
 
+  // The scene itself: visualizer, the lyrics in the chosen style (or the title while there are
+  // none) and the edge glow. Shared by the full window and the miniplayer.
+  const stage = (
+    <>
+      {viz && <viz.Component palette={basePalette} overlay={overlay} />}
+
+      {lyrics ? (
+        <theme.Component
+          key={theme.id + state.track.id}
+          lyrics={lyrics}
+          track={state.track}
+          palette={themePalette}
+          font={font}
+          scale={settings.scale}
+          overlay={overlay}
+          compact={mini}
+          motionLevel={settings.messagesMotion}
+        />
+      ) : (
+        <div className="absolute inset-0 grid place-items-center p-8 text-center" style={{ fontFamily: font }}>
+          <div>
+            <div className="text-[clamp(24px,5vw,64px)] font-bold" style={{ color: basePalette.text }}>
+              {state.track.title}
+            </div>
+            <div className="pt-2 text-[clamp(14px,2vw,22px)]" style={{ color: basePalette.secondary }}>
+              {state.track.artist}
+              {message ? ` · ${message}` : ''}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+  const glow = settings.glow !== 'off' && <EdgeGlow palette={basePalette} rainbow={settings.glow === 'rainbow'} />
+
   if (mini) {
     return (
       <ClockProvider value={getTime}>
-        <MiniPlayer
-          track={state.track}
-          lyrics={lyrics}
-          message={message}
-          font={font}
-          t={transport}
-          getPosition={getPos}
-        />
+        <AudioProvider playing={state.playing} enabled={viz !== null && !remote}>
+          <MiniPlayer
+            track={state.track}
+            background={viz ? basePalette.bg : themePalette.bg}
+            t={transport}
+            getPosition={getPos}
+          >
+            {stage}
+            {glow}
+          </MiniPlayer>
+        </AudioProvider>
       </ClockProvider>
     )
   }
@@ -255,36 +293,11 @@ export default function App() {
           className="fixed inset-0 overflow-hidden"
           style={{ background: overlay ? 'transparent' : viz ? basePalette.bg : themePalette.bg }}
         >
-          {viz && <viz.Component palette={basePalette} overlay={overlay} />}
-
-          {lyrics ? (
-            <theme.Component
-              key={theme.id + state.track.id}
-              lyrics={lyrics}
-              track={state.track}
-              palette={themePalette}
-              font={font}
-              scale={settings.scale}
-              overlay={overlay}
-              motionLevel={settings.messagesMotion}
-            />
-          ) : (
-            <div className="absolute inset-0 grid place-items-center p-8 text-center" style={{ fontFamily: font }}>
-              <div>
-                <div className="text-[clamp(24px,5vw,64px)] font-bold" style={{ color: basePalette.text }}>
-                  {state.track.title}
-                </div>
-                <div className="pt-2 text-[clamp(14px,2vw,22px)]" style={{ color: basePalette.secondary }}>
-                  {state.track.artist}
-                  {message ? ` · ${message}` : ''}
-                </div>
-              </div>
-            </div>
-          )}
+          {stage}
 
           {settings.artIntro && !touring && <ArtIntro track={state.track} overlay={overlay} />}
 
-          {settings.glow !== 'off' && <EdgeGlow palette={basePalette} rainbow={settings.glow === 'rainbow'} />}
+          {glow}
 
           {!overlay && (
             <TopBar

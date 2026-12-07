@@ -513,7 +513,7 @@ function Flap({ lyrics, track, palette, font, scale, preview = false, overlay: o
           color: palette.text,
           display: 'flex',
           flexDirection: 'column',
-          padding: preview ? '8px' : `calc(56px + 2cqh) ${padX} max(24px, 4cqh)`,
+          padding: preview ? '8px' : `calc(var(--top-bar, 56px) + 2cqh) ${padX} max(24px, 4cqh)`,
           boxSizing: 'border-box',
         }}
       >

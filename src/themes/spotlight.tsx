@@ -466,7 +466,7 @@ function Spotlight({ lyrics, track, palette, font, scale, preview = false, overl
                 style={{ position: 'absolute', inset: 0, overflow: 'visible' }}
               >
                 {/* Measures the real rendered word(s) and shrinks them to stay inside the window. */}
-                <Fit padTop={preview ? '6cqh' : 'calc(56px + 3cqh)'} padX="6cqw" padBottom="6cqh" headroom={1.1}>
+                <Fit padTop={preview ? '6cqh' : 'calc(var(--top-bar, 56px) + 3cqh)'} padX="6cqw" padBottom="6cqh" headroom={1.1}>
                   {content}
                 </Fit>
               </motion.div>

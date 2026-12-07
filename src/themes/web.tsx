@@ -245,7 +245,7 @@ function Web(props: ThemeProps) {
           }}
         />
       )}
-      <div style={{ position: 'absolute', inset: preview ? '6%' : 'calc(56px + 2%) 6% 6%' }}>
+      <div style={{ position: 'absolute', inset: preview ? '6%' : 'calc(var(--top-bar, 56px) + 2%) 6% 6%' }}>
         <AnimatePresence>
           {showWeb && (
             <WebView

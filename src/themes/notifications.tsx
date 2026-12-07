@@ -194,7 +194,7 @@ function Notifications({ lyrics, track, palette, font, scale, preview, overlay }
           color: palette.text,
           textShadow: shadow,
           fontSize: `calc(${preview ? 4.4 : 2.1}cqmin * ${scale})`,
-          paddingTop: preview ? '0.8em' : 'calc(56px + 1em)',
+          paddingTop: preview ? '0.8em' : 'calc(var(--top-bar, 56px) + 1em)',
           boxSizing: 'border-box',
         }}
       >

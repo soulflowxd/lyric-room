@@ -185,7 +185,7 @@ function Stack({ lyrics, track, palette, font, scale, preview }: ThemeProps) {
       {/* Fit measures the real rendered line and shrinks it to stay inside the window (6% margins,
           top bar kept clear); the previous-line caption sits above it and wraps (max 2 lines). */}
       <Fit
-        padTop={preview ? '6cqh' : 'calc(56px + 2cqh)'}
+        padTop={preview ? '6cqh' : 'calc(var(--top-bar, 56px) + 2cqh)'}
         padX="6cqw"
         padBottom="6cqh"
         gap={0}

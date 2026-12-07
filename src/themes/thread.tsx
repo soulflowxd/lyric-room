@@ -162,7 +162,7 @@ function Thread({ lyrics, track, palette, font, scale, overlay, preview }: Theme
           flexDirection: 'column',
           fontSize,
           // Leave room for the app's auto-hiding 56px top bar at full size.
-          paddingTop: preview ? 0 : 56,
+          paddingTop: preview ? 0 : 'var(--top-bar, 56px)',
         }}
       >
       {/* Header: the song as the contact */}

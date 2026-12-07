@@ -249,7 +249,7 @@ function Cinema({ lyrics, track, palette, font, scale, preview = false, overlay:
               <AnimatePresence>
                 {showCard && (
                   <motion.div key={`card-${track?.id}`} style={{ position: 'absolute', inset: 0 }} exit={{ opacity: 0, transition: { duration: 1.1 } }}>
-                    <Fit padTop={overlay ? '6cqh' : 'max(6cqh, calc(56px - (100cqh - 100cqw / 2.39) / 2))'} padX="10cqw" padBottom="24cqh" headroom={1.08}>
+                    <Fit padTop={overlay ? '6cqh' : 'max(6cqh, calc(var(--top-bar, 56px) - (100cqh - 100cqw / 2.39) / 2))'} padX="10cqw" padBottom="24cqh" headroom={1.08}>
                       <TitleCard track={track} palette={palette} reduce={reduce} />
                     </Fit>
                   </motion.div>

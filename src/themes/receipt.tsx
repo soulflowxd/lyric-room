@@ -384,7 +384,7 @@ function Receipt({ lyrics, track, palette, font, scale, preview = false, overlay
             flexDirection: 'column',
             justifyContent: plain ? 'flex-start' : 'flex-end',
             alignItems: 'center',
-            padding: preview ? '4cqh 0 4cqh' : plain ? 'calc(56px + 2cqh) 0 6cqh' : '0 0 6cqh',
+            padding: preview ? '4cqh 0 4cqh' : plain ? 'calc(var(--top-bar, 56px) + 2cqh) 0 6cqh' : '0 0 6cqh',
             overflowX: 'hidden',
             overflowY: plain && !preview ? 'auto' : 'hidden',
             scrollbarWidth: 'none',
