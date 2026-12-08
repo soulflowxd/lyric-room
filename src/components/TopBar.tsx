@@ -255,6 +255,10 @@ type Props = {
   palette: Palette
   offset: number
   onOffset: (ms: number) => void
+  /** Synced LRCLIB uploads of this song (only when there's more than one) and which is shown. */
+  lyricVersions?: { index: number; count: number } | null
+  onNextVersion?: () => void
+  onBestVersion?: () => void
   gallery: ReactNode
   /** Playback controls, shown between the song title and the style pill. */
   transport?: ReactNode
@@ -822,6 +826,39 @@ export function TopBar(p: Props) {
                 <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
               </Switch.Root>
             </label>
+            {p.settings.matchArt && (
+              <label className="flex items-center justify-between gap-4 pb-4 pl-4 text-sm text-white/80">
+                <span className="min-w-0 truncate">Use it in {p.themeName}</span>
+                <Switch.Root
+                  checked={!p.settings.noArtStyles.includes(p.settings.themeId)}
+                  onCheckedChange={(v) =>
+                    p.update({
+                      noArtStyles: v
+                        ? p.settings.noArtStyles.filter((id) => id !== p.settings.themeId)
+                        : [...p.settings.noArtStyles, p.settings.themeId],
+                    })
+                  }
+                  className="relative h-6 w-10 shrink-0 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+                </Switch.Root>
+              </label>
+            )}
+            <div className="pb-4">
+              <label className="flex items-center justify-between gap-4 text-sm">
+                Album cover as the background
+                <Switch.Root
+                  checked={p.settings.artBackground}
+                  onCheckedChange={(v) => p.update({ artBackground: v })}
+                  className="relative h-6 w-10 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+                >
+                  <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+                </Switch.Root>
+              </label>
+              <p className="pt-1 text-xs text-white/60">
+                Styles with their own scene, like Book, Messages or Cinema, keep theirs.
+              </p>
+            </div>
             <label className="flex items-center justify-between gap-4 pb-4 text-sm">
               Show the cover when a song starts
               <Switch.Root
@@ -910,6 +947,37 @@ export function TopBar(p: Props) {
             >
               Reset timing
             </button>
+            {p.lyricVersions && (
+              <div className="mt-4 border-t border-white/10 pt-4">
+                <Label>Lyrics version</Label>
+                <p className="pb-4 text-xs text-white/60">
+                  Still off? This song has {p.lyricVersions.count} timed versions. Try another one. Your pick is
+                  saved for this song.
+                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    className="press rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/15"
+                    onClick={p.onNextVersion}
+                  >
+                    Try another version
+                  </button>
+                  <span aria-live="polite" className="tabular-nums text-sm">
+                    {p.lyricVersions.index === 0
+                      ? 'Best match'
+                      : `${p.lyricVersions.index + 1} of ${p.lyricVersions.count}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="press mt-2 rounded-lg px-2 py-1 text-xs text-white/70 hover:bg-white/10 disabled:opacity-40"
+                  disabled={p.lyricVersions.index === 0}
+                  onClick={p.onBestVersion}
+                >
+                  Back to best match
+                </button>
+              </div>
+            )}
             {remoteActive && (
               <PhoneSync value={p.settings.remoteSyncMs} onChange={(ms) => p.update({ remoteSyncMs: ms })} />
             )}

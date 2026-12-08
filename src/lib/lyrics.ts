@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { demoLyrics, demoTrack } from './demo'
 import { parseLrc, plainLyrics } from './lrc'
 import type { Lyrics, Track } from './types'
@@ -10,6 +10,7 @@ import type { Lyrics, Track } from './types'
 const API = 'https://lrclib.net/api'
 
 type LrclibRecord = {
+  id: number
   trackName: string
   artistName: string
   duration: number
@@ -18,25 +19,31 @@ type LrclibRecord = {
   syncedLyrics: string | null
 }
 
+/** One upload of the song on LRCLIB. Uploads of the same song are often timed differently. */
+export type LyricsVersion = { id: number; lyrics: Lyrics }
+
 export type LyricsResult =
   | { status: 'loading' }
-  | { status: 'ok'; lyrics: Lyrics }
+  /** versions: every usable upload, best first (empty for bundled lyrics). picked: index of the one shown. */
+  | { status: 'ok'; lyrics: Lyrics; versions: LyricsVersion[]; picked: number }
   | { status: 'instrumental' }
   | { status: 'missing' }
   | { status: 'error'; message: string }
 
 const cache = new Map<string, LyricsResult>()
 
-function fromRecord(r: LrclibRecord, durationMs: number): LyricsResult {
-  if (r.instrumental) return { status: 'instrumental' }
-  if (r.syncedLyrics?.trim()) return { status: 'ok', lyrics: parseLrc(r.syncedLyrics, durationMs) }
-  if (r.plainLyrics?.trim()) return { status: 'ok', lyrics: plainLyrics(r.plainLyrics) }
-  return { status: 'missing' }
-}
+const hasText = (r: LrclibRecord) => Boolean(r.syncedLyrics?.trim() || r.plainLyrics?.trim())
+const hasLyrics = (r: LrclibRecord) => !r.instrumental && hasText(r)
 
-async function getJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
+const toLyrics = (r: LrclibRecord, durationMs: number): Lyrics =>
+  r.syncedLyrics?.trim() ? parseLrc(r.syncedLyrics, durationMs) : plainLyrics(r.plainLyrics ?? '')
+
+/** At most this many uploads are offered, so "Try another version" stays a short loop. */
+const MAX_VERSIONS = 8
+
+async function getJson<T>(url: string, signal: AbortSignal, timeoutMs = 10_000): Promise<T | null> {
   // Give up after 10s so a dropped connection doesn't leave lyrics "loading" forever.
-  const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })
+  const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) })
   // 404 = not in the database; 400 = query LRCLIB can't use (e.g. empty artist). Both mean "no lyrics", not an outage.
   if (res.status === 404 || res.status === 400) return null
   if (!res.ok) throw new Error(`LRCLIB ${res.status}`)
@@ -68,17 +75,22 @@ const cleanTitle = (t: string) =>
 /** At most this many artists are tried, so a long credit list can't fire a burst of requests. */
 const MAX_ARTISTS = 3
 
+/**
+ * Finds every usable LRCLIB upload of the song and ranks them, best first. Popular songs often
+ * have several synced uploads, timed to different cuts (radio edit, video intro, album), so the
+ * one closest to Spotify's length is the best bet, and the rest stay one click away.
+ */
 export async function lookup(track: Track, signal: AbortSignal): Promise<LyricsResult> {
-  const secs = Math.round(track.durationMs / 1000)
+  const secs = track.durationMs / 1000
   // Some uploads wrongly mark a sung song as instrumental (often under the composer's name).
   // Only believe "instrumental" when no other upload of the same song has lyrics.
   let instrumental = false
   // The first request's failure is the lookup's failure (offline, outage). Extra requests
   // failing later must not throw away what was already found.
   let failure: unknown = null
-  const extra = async <T,>(url: string): Promise<T | null> => {
+  const extra = async <T,>(url: string, timeoutMs?: number): Promise<T | null> => {
     try {
-      return await getJson<T>(url, signal)
+      return await getJson<T>(url, signal, timeoutMs)
     } catch (err) {
       if (signal.aborted) throw err
       failure ??= err
@@ -87,6 +99,13 @@ export async function lookup(track: Track, signal: AbortSignal): Promise<LyricsR
   }
 
   const artists = artistsOf(track.artist).slice(0, MAX_ARTISTS)
+  const want = cleanTitle(track.title).toLowerCase()
+  const credited = new Set(artists.map((a) => a.toLowerCase()))
+  const sameTitle = (r: LrclibRecord) => cleanTitle(r.trackName).toLowerCase() === want
+  const sameSong = (r: LrclibRecord) => sameTitle(r) && artistsOf(r.artistName).some((a) => credited.has(a.toLowerCase()))
+
+  // 1. Exact matches: LRCLIB's own pick for this title, artist, album and length.
+  const exact: LrclibRecord[] = []
   const attempts = [{ t: track.title, a: track.artist }, ...artists.map((a) => ({ t: cleanTitle(track.title), a }))]
   const tried = new Set<string>()
   for (const { t, a } of attempts) {
@@ -96,44 +115,84 @@ export async function lookup(track: Track, signal: AbortSignal): Promise<LyricsR
     tried.add(id)
     const q = new URLSearchParams({ track_name: t, artist_name: a })
     if (track.album) q.set('album_name', track.album)
-    if (secs > 0) q.set('duration', String(secs))
+    if (secs > 0) q.set('duration', String(Math.round(secs)))
     // Extra attempts only ask LRCLIB's own database, not the outside sources it checks on a miss.
     const rec = first
       ? await getJson<LrclibRecord>(API + '/get?' + q, signal)
       : await extra<LrclibRecord>(API + '/get-cached?' + q)
     if (!rec) continue
-    const r = fromRecord(rec, track.durationMs)
-    if (r.status === 'ok') return r
-    if (r.status === 'instrumental') instrumental = true
+    if (rec.instrumental) instrumental = true
+    else if (hasText(rec)) {
+      exact.push(rec)
+      // Found one with timings: the searches below supply the other uploads.
+      if (rec.syncedLyrics?.trim()) break
+    }
   }
 
-  // Fuzzy search fallback, per artist, then free text ("title artist") for odd artist/title splits.
-  const list: LrclibRecord[] = []
-  for (const a of artists) {
-    const q = new URLSearchParams({ track_name: cleanTitle(track.title), artist_name: a })
-    list.push(...((await extra<LrclibRecord[]>(API + '/search?' + q)) ?? []))
-  }
-  const hasLyrics = (r: LrclibRecord) => !r.instrumental && Boolean(r.syncedLyrics?.trim() || r.plainLyrics?.trim())
-  if (!list.some(hasLyrics)) {
+  // 2. Every other upload, per credited artist, then free text ("title artist") for odd splits.
+  // With a timed exact match already in hand these only add alternatives, so they get a short
+  // deadline: a slow search must not hold back lyrics that are ready to show.
+  const haveSynced = exact.some((r) => r.syncedLyrics?.trim())
+  const found = await Promise.all(
+    artists.map((a) =>
+      extra<LrclibRecord[]>(
+        API + '/search?' + new URLSearchParams({ track_name: cleanTitle(track.title), artist_name: a }),
+        haveSynced ? 3000 : undefined,
+      ),
+    ),
+  )
+  const list = found.flatMap((r) => r ?? [])
+  if (!exact.length && !list.some(hasLyrics)) {
     const q2 = new URLSearchParams({ q: cleanTitle(track.title) + ' ' + (artists[0] ?? '') })
     list.push(...((await extra<LrclibRecord[]>(API + '/search?' + q2)) ?? []))
   }
-  const want = cleanTitle(track.title).toLowerCase()
-  const credited = new Set(artists.map((a) => a.toLowerCase()))
-  const sameTitle = (r: LrclibRecord) => cleanTitle(r.trackName).toLowerCase() === want
-  const sameSong = (r: LrclibRecord) => sameTitle(r) && artistsOf(r.artistName).some((a) => credited.has(a.toLowerCase()))
+
   // Popular songs have many uploads with slightly different lengths (radio edit, single, album...).
-  // Prefer the same title, then the synced version closest in length, within 20s.
+  // Only uploads within 20s of Spotify's length are considered.
   const diff = (r: LrclibRecord) => (secs > 0 && r.duration ? Math.abs(r.duration - secs) : 0)
-  const candidates = list
-    .filter((r) => diff(r) <= 20)
-    .sort((a, b) => Number(sameTitle(b)) - Number(sameTitle(a)) || diff(a) - diff(b))
-  if (candidates.some((r) => r.instrumental)) instrumental = true
+  const near = list.filter((r) => diff(r) <= 20)
+  if (near.some((r) => r.instrumental && (exact.length === 0 || sameSong(r)))) instrumental = true
   // Once an upload says "instrumental", only lyrics for the very same song (same title and a
   // credited artist) can overrule it, so a real instrumental never borrows another song's words.
-  const allowed = (r: LrclibRecord) => hasLyrics(r) && (!instrumental || sameSong(r))
-  const best = candidates.find((r) => allowed(r) && r.syncedLyrics?.trim()) ?? candidates.find(allowed)
-  if (best) return fromRecord(best, track.durationMs)
+  // With an exact match in hand, alternatives must be the very same song too.
+  const strict = instrumental || exact.length > 0
+  let others = near.filter((r) => hasLyrics(r) && (!strict || sameSong(r)))
+  // When some uploads carry this very title, uploads of other titles are different songs, not versions.
+  if (others.some(sameTitle)) others = others.filter(sameTitle)
+  const pool = [...exact, ...others]
+
+  // One entry per upload, and per distinct set of timings (re-uploads are often identical).
+  const seen = new Set<string>()
+  const ranked: { r: LrclibRecord; lyrics: Lyrics; score: number[] }[] = []
+  for (const r of pool) {
+    const text = (r.syncedLyrics?.trim() || r.plainLyrics?.trim()) ?? ''
+    if (seen.has('id:' + r.id) || seen.has(text)) continue
+    seen.add('id:' + r.id)
+    seen.add(text)
+    const lyrics = toLyrics(r, track.durationMs)
+    const lastStart = lyrics.synced ? Math.max(0, ...lyrics.lines.filter((l) => !l.gap).map((l) => l.start)) : 0
+    // A line that starts after the song has ended means it was timed to a longer cut.
+    const overruns = lyrics.synced && track.durationMs > 0 && lastStart > track.durationMs
+    ranked.push({
+      r,
+      lyrics,
+      // Lower is better: synced first, timed within the song, same title, closest length (in 2s
+      // steps, so near-equal lengths tie), then LRCLIB's own pick.
+      score: [lyrics.synced ? 0 : 1, overruns ? 1 : 0, sameTitle(r) ? 0 : 1, Math.round(diff(r) / 2), exact.includes(r) ? 0 : 1],
+    })
+  }
+  ranked.sort((a, b) => {
+    for (let i = 0; i < a.score.length; i++) if (a.score[i] !== b.score[i]) return a.score[i] - b.score[i]
+    return 0
+  })
+  // Plain (untimed) text is only worth offering when nothing is synced.
+  const anySynced = ranked.some((x) => x.lyrics.synced)
+  const versions = ranked
+    .filter((x) => !anySynced || x.lyrics.synced)
+    .slice(0, anySynced ? MAX_VERSIONS : 1)
+    .map((x) => ({ id: x.r.id, lyrics: x.lyrics }))
+
+  if (versions.length) return { status: 'ok', lyrics: versions[0].lyrics, versions, picked: 0 }
   if (instrumental) return { status: 'instrumental' }
   if (failure) throw failure
   return { status: 'missing' }
@@ -145,7 +204,8 @@ const unlookupable = (t: Track) =>
 
 const RETRY_MS = [3000, 10000]
 
-export function useLyrics(track: Track): LyricsResult {
+/** pickId: the LRCLIB upload chosen for this song with "Try another version" (null = best match). */
+export function useLyrics(track: Track, pickId: number | null = null): LyricsResult {
   // Only the built-in fallback song has bundled lyrics; the demo's sample song is looked up like any other.
   const isDemo = track.id === demoTrack.id
   const key = `${track.title}\u001f${track.artist}\u001f${Math.round(track.durationMs / 1000)}`
@@ -192,6 +252,18 @@ export function useLyrics(track: Track): LyricsResult {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, isDemo, attempt])
 
-  if (isDemo) return { status: 'ok', lyrics: demoLyrics }
-  return result.key === key ? result.value : { status: 'loading' }
+  const value: LyricsResult = isDemo
+    ? DEMO_RESULT
+    : result.key === key
+      ? result.value
+      : LOADING
+  return useMemo(() => {
+    if (value.status !== 'ok' || pickId === null) return value
+    const i = value.versions.findIndex((v) => v.id === pickId)
+    // An upload that's gone from the results (deleted on LRCLIB) falls back to the best match.
+    return i <= 0 ? value : { ...value, lyrics: value.versions[i].lyrics, picked: i }
+  }, [value, pickId])
 }
+
+const DEMO_RESULT: LyricsResult = { status: 'ok', lyrics: demoLyrics, versions: [], picked: 0 }
+const LOADING: LyricsResult = { status: 'loading' }

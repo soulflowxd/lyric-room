@@ -919,6 +919,8 @@ const notebook: ThemeDef = {
     accent: '#e0485a',
   },
   keepColors: true,
+  artColors: { bg: 'bg' },
+  ownBackground: true,
   Component: Notebook,
 }
 

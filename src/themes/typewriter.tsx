@@ -730,6 +730,8 @@ const typewriter: ThemeDef = {
     accent: RIBBON_RED,
   },
   keepColors: true,
+  artColors: { bg: 'bg' },
+  ownBackground: true,
   Component: Typewriter,
 }
 

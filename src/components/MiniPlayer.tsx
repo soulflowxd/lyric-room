@@ -1,7 +1,7 @@
 import * as Popover from '@radix-ui/react-popover'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { clsx } from 'clsx'
-import { Check, Maximize2, Palette, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
+import { Check, Maximize2, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect, useState, type PointerEvent, type ReactNode } from 'react'
 import type { Transport } from '../lib/control'
 import { desktop, miniShortcut } from '../lib/desktop'
@@ -81,7 +81,10 @@ function PickerList<T extends string | null>({
   )
 }
 
-/** Style and visualizer, picked without leaving the miniplayer. Scrolls when the card is small. */
+/**
+ * Style and visualizer, picked without leaving the miniplayer. Scrolls when the card is small.
+ * The trigger is the style's name, like the style pill in the full window (the paint icon there means colours).
+ */
 function StylePicker({
   themeId,
   onTheme,
@@ -97,15 +100,16 @@ function StylePicker({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const themeName = THEMES.find((th) => th.id === themeId)?.name ?? 'Style'
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger asChild>
         <button
           type="button"
-          aria-label="Change style"
-          className="press grid size-8 shrink-0 place-items-center rounded-lg text-sm text-white/80 outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60"
+          aria-label={`Style: ${themeName}. Change style or visualizer`}
+          className="press h-8 max-w-28 shrink-0 truncate rounded-lg px-2 text-xs font-medium text-white/80 outline-none hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60"
         >
-          <Palette className="size-[1em]" aria-hidden />
+          {themeName}
         </button>
       </Popover.Trigger>
       <Popover.Portal>

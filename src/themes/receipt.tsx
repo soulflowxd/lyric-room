@@ -474,6 +474,8 @@ const receipt: ThemeDef = {
   blurb: 'A thermal till receipt: every sung line prints as an item, timed like a price.',
   font: "'Courier Prime', 'Space Mono', ui-monospace, monospace",
   keepColors: true,
+  artColors: { bg: 'bg', highlight: 'vibrant', accent: 'ink' },
+  ownBackground: true,
   palette: {
     bg: '#17130f',
     text: '#f3efe6',

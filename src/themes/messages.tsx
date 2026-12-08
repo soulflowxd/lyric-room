@@ -736,17 +736,10 @@ function Messages({ lyrics, track, palette, font, scale, preview = false, compac
           overflowY: lyrics.synced ? 'hidden' : 'auto',
           display: 'flex',
           flexDirection: 'column',
-          // Bottom-anchored like a chat: newest stays just above the bottom edge.
+          // Bottom-anchored like a chat: newest stays just above the bottom edge, in every window size.
           justifyContent: lyrics.synced ? 'flex-end' : 'flex-start',
-          // The miniplayer card is too short to lift the newest message: it sits at the bottom there.
-          padding: preview
-            ? '0.4em 0.6em 0.5em'
-            : compact
-              ? '1em max(1em, 4cqw) 16px'
-              : lively
-                ? '1em max(1em, 4cqw) max(24px, 28cqh)'
-                : '1em max(1em, 4cqw) 24px',
-          // Lively: the newest message sits around the middle and older ones fade out toward the top.
+          padding: preview ? '0.4em 0.6em 0.5em' : compact ? '1em max(1em, 4cqw) 16px' : '1em max(1em, 4cqw) 24px',
+          // Lively: older messages fade out toward the top.
           ...(lively && {
             maskImage: 'linear-gradient(to bottom, transparent 0%, #000 35%)',
             WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, #000 35%)',
@@ -837,6 +830,8 @@ const messages: ThemeDef = {
     accent: '#26252a',
   },
   keepColors: true,
+  artColors: { bg: 'bg', highlight: 'deep', accent: 'surface' },
+  ownBackground: true,
   Component: Messages,
 }
 

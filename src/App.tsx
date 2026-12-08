@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArtIntro } from './components/ArtIntro'
 import { EdgeGlow } from './components/EdgeGlow'
 import { Gallery } from './components/Gallery'
+import { ArtBackdrop } from './components/ArtBackdrop'
+import { HistoryNotice } from './components/HistoryNotice'
 import { Onboarding } from './components/Onboarding'
 import { TopBar } from './components/TopBar'
 import { UpdatePrompt } from './components/UpdatePrompt'
@@ -15,7 +17,7 @@ import { resolveFont } from './lib/customFonts'
 import { demoLyrics, SAMPLE_ID } from './lib/demo'
 import { useRomanized } from './lib/romanize'
 import { setSpeeds } from './lib/speed'
-import { desktop, overlayShortcut, useFrameRadius, useMini, useOverlay } from './lib/desktop'
+import { desktop, isMac, overlayShortcut, useFrameRadius, useMini, useOverlay } from './lib/desktop'
 import { useLyrics, type LyricsResult } from './lib/lyrics'
 import { useOnboarding } from './lib/onboarding'
 import { resolvePalette } from './lib/palette'
@@ -50,7 +52,16 @@ function statusMessage(r: LyricsResult): string | null {
 }
 
 export default function App() {
-  const [settings, update] = useSettings()
+  const [settings, update, history] = useSettings()
+  // "Undid lyric size" after Ctrl+Z / Ctrl+Y; the id restarts the pill for repeated presses.
+  const [historyNotice, setHistoryNotice] = useState<{ id: number; text: string } | null>(null)
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const showHistoryNotice = useCallback((text: string) => {
+    clearTimeout(noticeTimer.current)
+    setHistoryNotice((n) => ({ id: (n?.id ?? 0) + 1, text }))
+    noticeTimer.current = setTimeout(() => setHistoryNotice(null), 1600)
+  }, [])
+  useEffect(() => () => clearTimeout(noticeTimer.current), [])
   // Overlay mode belongs to the main window; the second screen never turns see-through.
   const overlay = useOverlay(!isSecondScreen)
   // The miniplayer is also the main window's: a small always-on-top card instead of the full view.
@@ -65,7 +76,7 @@ export default function App() {
   const { state, getPosition, hasPlayer, localControls } = usePlayer(settings.forceDemo, sampleFailed, spotify)
   // Spotify on another device: no audio reaches this PC, so visuals use the synthetic pulse.
   const remote = state.source === 'remote'
-  const lyricsResult = useLyrics(state.track)
+  const lyricsResult = useLyrics(state.track, settings.lyricPicks[state.track.id] ?? null)
   useEffect(() => {
     if (state.track.id === SAMPLE_ID && (lyricsResult.status === 'missing' || lyricsResult.status === 'error')) setSampleFailed(true)
   }, [state.track.id, lyricsResult.status])
@@ -90,7 +101,7 @@ export default function App() {
   const noSyncedLyrics = loadingLyrics ? heldNoSynced : noSyncedNow
   const viz = chosenViz ?? (noSyncedLyrics ? VISUALIZERS[0] : null)
   useEffect(() => setSpeeds(settings.animSpeed, settings.vizSpeed), [settings.animSpeed, settings.vizSpeed])
-  const artPalette = useArtPalette(settings.matchArt ? state.track.artUrl : null)
+  const artPalette = useArtPalette(settings.matchArt || settings.artBackground ? state.track.artUrl : null)
   const offset = settings.offsets[state.track.id] ?? 0
 
   // Stable clock: themes subscribe once and always read the latest position/offset.
@@ -159,9 +170,24 @@ export default function App() {
     (t: ThemeDef) => resolvePalette(t, settings, artPalette, overlay),
     [settings, artPalette, overlay],
   )
-  const basePalette = useMemo(() => paletteFor(theme), [paletteFor, theme])
-  // With a visualizer behind it, the theme must not paint its own background.
-  const themePalette: Palette = viz ? { ...basePalette, bg: 'transparent' } : basePalette
+  // Blurred album cover behind the styles that don't draw their own scene.
+  // A new song's cover arrives a moment after the song itself, so keep the last one up meanwhile;
+  // drop it only if the song really has none.
+  const [heldArt, setHeldArt] = useState<string | null>(null)
+  if (state.track.artUrl && state.track.artUrl !== heldArt) setHeldArt(state.track.artUrl)
+  useEffect(() => {
+    if (state.track.artUrl) return
+    const t = setTimeout(() => setHeldArt(null), 3000)
+    return () => clearTimeout(t)
+  }, [state.track.artUrl])
+  const artBackdrop = settings.artBackground && !overlay && !theme.ownBackground ? (state.track.artUrl ?? heldArt) : null
+  const basePalette = useMemo(
+    () => resolvePalette(theme, settings, artPalette, overlay, !!artBackdrop),
+    [theme, settings, artPalette, overlay, artBackdrop],
+  )
+  // With a visualizer or the cover behind it, the theme must not paint its own background.
+  const themePalette: Palette = viz || artBackdrop ? { ...basePalette, bg: 'transparent' } : basePalette
+  const vizPalette: Palette = artBackdrop ? themePalette : basePalette
   // User fonts (installed or loaded files) fall back to the theme's font if they've gone missing.
   const fontFor = useCallback((t: ThemeDef) => resolveFont(settings.font, t.font), [settings.font])
 
@@ -181,12 +207,37 @@ export default function App() {
       const clamped = Math.max(-5000, Math.min(5000, Math.round(ms / 100) * 100))
       update((s) => {
         const offsets = { ...s.offsets }
-        if (clamped === 0) delete offsets[state.track.id]
-        else offsets[state.track.id] = clamped
+        delete offsets[state.track.id]
+        if (clamped !== 0) offsets[state.track.id] = clamped
         return { offsets }
       })
     },
     [state.track.id, update],
+  )
+  // "Try another version": the next LRCLIB upload of this song. Its timing differs, so the old nudge goes.
+  const lyricVersions =
+    lyricsResult.status === 'ok' && lyricsResult.versions.length > 1
+      ? { index: lyricsResult.picked, count: lyricsResult.versions.length }
+      : null
+  const nextVersionId =
+    lyricsResult.status === 'ok' && lyricsResult.versions.length > 1
+      ? lyricsResult.versions[(lyricsResult.picked + 1) % lyricsResult.versions.length].id
+      : null
+  const bestVersionId = lyricsResult.status === 'ok' ? (lyricsResult.versions[0]?.id ?? null) : null
+  const pickVersion = useCallback(
+    (id: number | null) => {
+      const k = state.track.id
+      update((s) => {
+        const lyricPicks = { ...s.lyricPicks }
+        const offsets = { ...s.offsets }
+        // Delete first so a re-pick moves to the end: the map keeps only the 300 newest songs.
+        delete lyricPicks[k]
+        if (id !== null && id !== bestVersionId) lyricPicks[k] = id
+        delete offsets[k]
+        return { lyricPicks, offsets }
+      })
+    },
+    [state.track.id, update, bestVersionId],
   )
 
   // Keyboard shortcuts.
@@ -194,6 +245,19 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target instanceof HTMLElement ? e.target : null
       if (e.defaultPrevented || el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
+      // Undo / redo settings: Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z (Cmd on Mac). Text boxes keep their
+      // own undo (returned above). By key, not code, so it follows the keyboard layout.
+      if ((isMac ? e.metaKey : e.ctrlKey) && !e.altKey) {
+        // Non-Latin layouts (Cyrillic, Arabic…) report their own letter: fall back to the key position.
+        const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code === 'KeyZ' ? 'z' : e.code === 'KeyY' ? 'y' : ''
+        const redo = k === 'y' || (k === 'z' && e.shiftKey)
+        if (k !== 'z' && k !== 'y') return
+        e.preventDefault()
+        if (touring) return
+        const done = redo ? history.redo() : history.undo()
+        showHistoryNotice(done ? `${redo ? 'Redid' : 'Undid'} ${done}` : redo ? 'Nothing to redo' : 'Nothing to undo')
+        return
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return
       const t = transportRef.current
       if (e.key === ' ') {
@@ -221,7 +285,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [cycleTheme, setOffset, touring, theme.id, update])
+  }, [cycleTheme, setOffset, touring, theme.id, update, history, showHistoryNotice])
 
   useEffect(() => {
     if (isSecondScreen) document.title = 'Lyric Room · second screen'
@@ -277,7 +341,8 @@ export default function App() {
   // none) and the edge glow. Shared by the full window and the miniplayer.
   const stage = (
     <>
-      {viz && <viz.Component palette={basePalette} overlay={overlay} />}
+      {artBackdrop && <ArtBackdrop src={artBackdrop} />}
+      {viz && <viz.Component palette={vizPalette} overlay={overlay} />}
 
       {lyrics ? (
         <theme.Component
@@ -314,7 +379,7 @@ export default function App() {
         <AudioProvider playing={state.playing} enabled={chosenViz !== null && !remote}>
           <MiniPlayer
             track={state.track}
-            background={viz ? basePalette.bg : themePalette.bg}
+            background={basePalette.bg}
             t={transport}
             getPosition={getPos}
             themeId={theme.id}
@@ -324,6 +389,7 @@ export default function App() {
           >
             {stage}
             {glow}
+            <HistoryNotice notice={historyNotice} />
           </MiniPlayer>
         </AudioProvider>
       </ClockProvider>
@@ -338,7 +404,9 @@ export default function App() {
           className="fixed inset-0 overflow-hidden"
           style={
             {
-              background: overlay ? 'transparent' : viz ? basePalette.bg : themePalette.bg,
+              background: overlay ? 'transparent' : basePalette.bg,
+              // Colours follow the cover, so ease between songs instead of jumping.
+              transition: 'background-color 0.8s ease',
               '--frame-radius': frameRadius,
             } as React.CSSProperties
           }
@@ -346,6 +414,8 @@ export default function App() {
           {stage}
 
           {settings.artIntro && !touring && <ArtIntro track={state.track} overlay={overlay} />}
+
+          <HistoryNotice notice={historyNotice} />
 
           {!overlay && !isSecondScreen && <UpdatePrompt updater={updater} />}
 
@@ -367,6 +437,9 @@ export default function App() {
               palette={basePalette}
               offset={offset}
               onOffset={setOffset}
+              lyricVersions={lyricVersions}
+              onNextVersion={nextVersionId === null ? undefined : () => pickVersion(nextVersionId)}
+              onBestVersion={() => pickVersion(null)}
               spotify={spotify}
               secondScreen={isSecondScreen}
               transport={

@@ -304,6 +304,8 @@ const cinema: ThemeDef = {
   font: "'Allo Sharp', system-ui, sans-serif",
   // Subtitles stay white by convention; the album shows through the backdrop instead.
   keepColors: true,
+  artColors: { bg: 'bg', accent: 'accent' },
+  ownBackground: true,
   palette: {
     bg: '#06070a',
     text: '#f4f4f2',

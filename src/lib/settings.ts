@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isSecondScreen } from './screen'
 import { clampAnimSpeed, clampVizSpeed, setSpeeds } from './speed'
 
@@ -26,8 +26,14 @@ export type Settings = {
   /** null = theme colours. */
   colors: CustomColors | null
   matchArt: boolean
+  /** Styles (by id) that keep their own colours even when matchArt is on. */
+  noArtStyles: string[]
+  /** Blurred album cover behind styles that don't draw their own background. */
+  artBackground: boolean
   /** Per-track timing offset in ms (positive = lyrics later). Keyed by "title\x1fartist". */
   offsets: Record<string, number>
+  /** Per-track LRCLIB upload chosen with "Try another version" (record id). Absent = best match. */
+  lyricPicks: Record<string, number>
   /**
    * "Phone sync": extra offset in ms (positive = lyrics later) for Spotify on another device
    * only, for that device's constant output latency. Applies to every song.
@@ -60,12 +66,13 @@ const MAIN_KEY = 'lyricroom.settings.v1'
 const SCREEN2_KEY = 'lyricroom.settings.screen2.v1'
 
 /** Same in every window. They always live under MAIN_KEY, and windows pick up each other's changes. */
-const SHARED = ['spotifyClientId', 'forceDemo', 'offsets', 'remoteSyncMs', 'checkUpdates'] as const
+const SHARED = ['spotifyClientId', 'forceDemo', 'offsets', 'lyricPicks', 'remoteSyncMs', 'checkUpdates'] as const
 type Shared = Pick<Settings, (typeof SHARED)[number]>
 const sharedOf = (s: Settings): Shared => ({
   spotifyClientId: s.spotifyClientId,
   forceDemo: s.forceDemo,
   offsets: s.offsets,
+  lyricPicks: s.lyricPicks,
   remoteSyncMs: s.remoteSyncMs,
   checkUpdates: s.checkUpdates,
 })
@@ -90,7 +97,10 @@ export const defaults: Settings = {
   scale: 1,
   colors: null,
   matchArt: true,
+  artBackground: false,
+  noArtStyles: [],
   offsets: {},
+  lyricPicks: {},
   remoteSyncMs: 0,
   forceDemo: false,
   visualizer: null,
@@ -116,6 +126,9 @@ function parse(raw: string | null): Settings {
       ...parsed,
       glow: GLOW_MODES.includes(glow as GlowMode) ? (glow as GlowMode) : defaults.glow,
       offsets: { ...(parsed.offsets ?? {}) },
+      lyricPicks: Object.fromEntries(
+        Object.entries(parsed.lyricPicks ?? {}).filter(([, v]) => Number.isSafeInteger(v) && v > 0),
+      ),
       spotifyClientId,
       // Inter, then Allo, were the built-in sans before Allo Sharp: a saved choice of either becomes Allo Sharp.
       font:
@@ -130,6 +143,10 @@ function parse(raw: string | null): Settings {
       animSpeed: clampAnimSpeed(parsed.animSpeed),
       vizSpeed: clampVizSpeed(parsed.vizSpeed),
       checkUpdates: parsed.checkUpdates !== false,
+      artBackground: parsed.artBackground === true,
+      noArtStyles: Array.isArray(parsed.noArtStyles)
+        ? parsed.noArtStyles.filter((id): id is string => typeof id === 'string').slice(0, 100)
+        : [],
     }
   } catch {
     return defaults
@@ -151,17 +168,87 @@ function loadSaved(): Settings {
   return { ...(own ? parse(own) : main), ...sharedOf(main) }
 }
 
-const trimOffsets = (offsets: Settings['offsets']) => {
-  // Keep the offsets map from growing forever: remember the most recent 300 tracks.
+const trimOffsets = <T,>(offsets: Record<string, T>) => {
+  // Keep per-song maps from growing forever: remember the most recent 300 tracks.
   const entries = Object.entries(offsets)
   return entries.length > 300 ? Object.fromEntries(entries.slice(-300)) : offsets
 }
 
+// ---------------------------------------------------------------------------
+// Undo / redo (Ctrl+Z, Ctrl+Y). Per window, for this session only.
+
+/** Changes to the same settings this close together are one step (a slider drag, typing, held arrow keys). */
+const COALESCE_MS = 600
+const HISTORY_MAX = 100
+
+/**
+ * Not undoable: connection and app behaviour, not the look. Undoing them could quietly break the
+ * Spotify connection or flip the app into the demo, which would read as a bug, not an undo.
+ */
+type NotUndoable = 'spotifyClientId' | 'forceDemo' | 'checkUpdates' | 'remoteSyncMs'
+type Undoable = Exclude<keyof Settings, NotUndoable>
+
+/** The undoable settings, and what each is called in the "Undid …" notice. */
+const LABELS: Record<Undoable, string> = {
+  themeId: 'style',
+  font: 'font',
+  scale: 'lyric size',
+  colors: 'colours',
+  matchArt: 'match the album cover',
+  artBackground: 'album cover background',
+  noArtStyles: 'cover colours for this style',
+  offsets: 'lyric timing',
+  lyricPicks: 'lyrics version',
+  visualizer: 'visualizer',
+  glow: 'edge glow',
+  artIntro: 'cover when a song starts',
+  messagesMotion: 'animated messages',
+  englishLetters: 'English letters',
+  animSpeed: 'animation speed',
+  vizSpeed: 'visualizer speed',
+}
+
+const UNDOABLE = Object.keys(LABELS) as Undoable[]
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
+const changedKeys = (a: Settings, b: Settings) => UNDOABLE.filter((k) => !same(a[k], b[k]))
+const pick = (s: Settings, keys: Undoable[]): Partial<Settings> => Object.fromEntries(keys.map((k) => [k, s[k]]))
+
+/** "style", or "style and font", or "style, font and 2 more". */
+function describe(keys: Undoable[]): string {
+  const names = keys.map((k) => LABELS[k])
+  if (names.length <= 1) return names[0] ?? 'settings'
+  if (names.length === 2) return `${names[0]} and ${names[1]}`
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`
+}
+
+/**
+ * One undo step: only the settings it changed, before and after. Undo puts back just those, so it
+ * never rolls back anything else (say, a timing fix made in the other window since).
+ */
+type Step = { keys: Undoable[]; before: Partial<Settings>; after: Partial<Settings> }
+
+export type SettingsHistory = {
+  /** Steps back one change. Returns what it undid ("lyric size"), or null when there's nothing to undo. */
+  undo: () => string | null
+  redo: () => string | null
+}
+
 export function useSettings() {
-  const [settings, setSettings] = useState<Settings>(load)
+  const [settings, setSettingsState] = useState<Settings>(load)
+  // The latest settings, so updates made in a row each build on the one before, and history
+  // is recorded outside React's state updaters (those may run twice in development).
+  const current = useRef(settings)
+  const past = useRef<Step[]>([])
+  const future = useRef<Step[]>([])
+  const lastChange = useRef({ at: 0, sig: '' })
+  const setSettings = useCallback((next: Settings) => {
+    current.current = next
+    setSettingsState(next)
+  }, [])
+
   useEffect(() => {
     currentRemoteSyncMs = clampRemoteSync(settings.remoteSyncMs)
-    const trimmed = { ...settings, offsets: trimOffsets(settings.offsets) }
+    const trimmed = { ...settings, offsets: trimOffsets(settings.offsets), lyricPicks: trimOffsets(settings.lyricPicks) }
     if (!isSecondScreen) {
       localStorage.setItem(MAIN_KEY, JSON.stringify(trimmed))
       return
@@ -178,15 +265,52 @@ export function useSettings() {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== MAIN_KEY || e.newValue === null) return
       const next = sharedOf(parse(e.newValue))
-      setSettings((s) => (sameShared(sharedOf(s), next) ? s : { ...s, ...next }))
+      const s = current.current
+      // Another window's change isn't this window's to undo, so it's not recorded here.
+      if (!sameShared(sharedOf(s), next)) setSettings({ ...s, ...next })
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [])
-  const update = useCallback((patch: Partial<Settings> | ((s: Settings) => Partial<Settings>)) => {
-    setSettings((s) => ({ ...s, ...(typeof patch === 'function' ? patch(s) : patch) }))
-  }, [])
-  return [settings, update] as const
+  }, [setSettings])
+
+  const update = useCallback(
+    (patch: Partial<Settings> | ((s: Settings) => Partial<Settings>)) => {
+      const before = current.current
+      const next = { ...before, ...(typeof patch === 'function' ? patch(before) : patch) }
+      if ((Object.keys(next) as (keyof Settings)[]).every((k) => same(before[k], next[k]))) return
+      const keys = changedKeys(before, next)
+      if (keys.length > 0) {
+        const now = performance.now()
+        const sig = keys.join(',')
+        const last = past.current[past.current.length - 1]
+        // A continuing drag or burst of the same change extends the last step instead of adding one.
+        if (last && sig === lastChange.current.sig && now - lastChange.current.at < COALESCE_MS) last.after = pick(next, keys)
+        else {
+          past.current.push({ keys, before: pick(before, keys), after: pick(next, keys) })
+          if (past.current.length > HISTORY_MAX) past.current.shift()
+        }
+        lastChange.current = { at: now, sig }
+        future.current = []
+      }
+      setSettings(next)
+    },
+    [setSettings],
+  )
+
+  const history = useMemo<SettingsHistory>(() => {
+    const step = (from: { current: Step[] }, to: { current: Step[] }, side: 'before' | 'after') => {
+      const s = from.current.pop()
+      if (!s) return null
+      to.current.push(s)
+      // The next change starts a fresh step, even if it touches the same setting.
+      lastChange.current = { at: 0, sig: '' }
+      setSettings({ ...current.current, ...s[side] })
+      return describe(s.keys)
+    }
+    return { undo: () => step(past, future, 'before'), redo: () => step(future, past, 'after') }
+  }, [setSettings])
+
+  return [settings, update, history] as const
 }
 
 export const FONTS: { label: string; value: string | null }[] = [

@@ -562,6 +562,8 @@ const flap: ThemeDef = {
   blurb: 'An airport departures board: every lyric line clatters in on mechanical split-flap tiles.',
   font: "'Oswald Variable', 'Archivo Black', system-ui, sans-serif",
   keepColors: true,
+  artColors: { bg: 'bg', highlight: 'vibrant' },
+  ownBackground: true,
   palette: {
     bg: '#0a0a0b',
     text: '#f2ead3',

@@ -732,6 +732,8 @@ const book: ThemeDef = {
     accent: '#8a5a2b',
   },
   keepColors: true,
+  artColors: { bg: 'bg', highlight: 'vibrant', accent: 'ink' },
+  ownBackground: true,
   Component: Book,
 }
 

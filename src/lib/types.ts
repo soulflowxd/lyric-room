@@ -43,6 +43,13 @@ export type Palette = {
   accent: string
 }
 
+/**
+ * Tones taken from the album cover. bg: very dark backdrop. vibrant: bright highlight.
+ * accent: second colour. deep: mid-dark fill that white text can sit on. surface: dark,
+ * low-saturation panel. ink: dark colour for marks printed on light paper.
+ */
+export type ArtTone = 'bg' | 'vibrant' | 'accent' | 'deep' | 'surface' | 'ink'
+
 export type ThemeProps = {
   lyrics: Lyrics
   track: Track | null
@@ -67,8 +74,15 @@ export type ThemeDef = {
   blurb: string
   /** Default palette when custom colours and album matching are off. */
   palette: Palette
-  /** Ignore "Match album" colours: the look depends on its own fixed colours. */
+  /**
+   * The look depends on its own fixed colours, so "Match the album cover" only recolours the
+   * palette keys listed in `artColors` (none if it is missing), each with a tone picked to suit.
+   */
   keepColors?: boolean
+  /** With keepColors: which palette keys follow the album cover, and in what tone. */
+  artColors?: Partial<Record<keyof Palette, ArtTone>>
+  /** Draws its own scene (paper, a phone, a board...), so the album cover background is not used. */
+  ownBackground?: boolean
   /** Default CSS font-family. */
   font: string
   Component: React.ComponentType<ThemeProps>
