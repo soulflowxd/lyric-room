@@ -789,6 +789,26 @@ export function TopBar(p: Props) {
                   </Switch.Root>
                 </label>
                 <p className="pt-1 text-xs text-white/60">Bubbles type themselves in as the words are sung. Off keeps the calmer thread.</p>
+                {/* Same switch as Colours › "Use it in Messages", here where Messages' own options live. */}
+                <label className="flex items-center justify-between gap-4 pt-4 text-sm">
+                  Bubble colours from the album cover
+                  <Switch.Root
+                    checked={p.settings.matchArt && !p.settings.noArtStyles.includes('messages')}
+                    onCheckedChange={(v) =>
+                      p.update({
+                        noArtStyles: v
+                          ? p.settings.noArtStyles.filter((id) => id !== 'messages')
+                          : [...p.settings.noArtStyles.filter((id) => id !== 'messages'), 'messages'],
+                        // Turning it on when cover matching is off everywhere turns that on too.
+                        ...(v && !p.settings.matchArt && { matchArt: true }),
+                      })
+                    }
+                    className="relative h-6 w-10 shrink-0 rounded-full bg-white/20 outline-none data-[state=checked]:bg-emerald-500 focus-visible:ring-2 focus-visible:ring-white/60"
+                  >
+                    <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+                  </Switch.Root>
+                </label>
+                <p className="pt-1 text-xs text-white/60">Off keeps the classic black thread with blue and grey bubbles.</p>
               </div>
             )}
             <div className="mt-4 border-t border-white/10 pt-4">
