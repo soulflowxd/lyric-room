@@ -215,10 +215,12 @@ export default function App() {
     [state.track.id, update],
   )
   // "Try another version": the next LRCLIB upload of this song. Its timing differs, so the old nudge goes.
-  const lyricVersions =
-    lyricsResult.status === 'ok' && lyricsResult.versions.length > 1
-      ? { index: lyricsResult.picked, count: lyricsResult.versions.length }
-      : null
+  const versionIndex = lyricsResult.status === 'ok' ? lyricsResult.picked : 0
+  const versionCount = lyricsResult.status === 'ok' ? lyricsResult.versions.length : 0
+  const lyricVersions = useMemo(
+    () => (versionCount > 1 ? { index: versionIndex, count: versionCount } : null),
+    [versionIndex, versionCount],
+  )
   const nextVersionId =
     lyricsResult.status === 'ok' && lyricsResult.versions.length > 1
       ? lyricsResult.versions[(lyricsResult.picked + 1) % lyricsResult.versions.length].id
@@ -239,6 +241,15 @@ export default function App() {
     },
     [state.track.id, update, bestVersionId],
   )
+  // Next version with a brief "Lyrics version 2 of 5" notice, for the miniplayer button and the V key.
+  const nextVersion = useCallback(() => {
+    if (!lyricVersions || nextVersionId === null) return
+    const i = (lyricVersions.index + 1) % lyricVersions.count
+    pickVersion(nextVersionId)
+    showHistoryNotice(i === 0 ? 'Lyrics: best match' : `Lyrics version ${i + 1} of ${lyricVersions.count}`)
+  }, [lyricVersions, nextVersionId, pickVersion, showHistoryNotice])
+  const nextVersionRef = useRef(nextVersion)
+  nextVersionRef.current = nextVersion
 
   // Keyboard shortcuts.
   useEffect(() => {
@@ -273,6 +284,7 @@ export default function App() {
       else if (e.key === 'ArrowLeft') cycleTheme(-1)
       else if (e.key === '[') setOffset(offsetRef.current - 100)
       else if (e.key === ']') setOffset(offsetRef.current + 100)
+      else if (e.key.toLowerCase() === 'v' && !e.repeat && !touring) nextVersionRef.current()
       else if (e.key === 'Escape') {
         // Esc stops a preview first; on the second screen it then closes the window.
         if (touring) setTourIndex(null)
@@ -386,6 +398,8 @@ export default function App() {
             onTheme={(id) => update({ themeId: id })}
             visualizerId={chosenViz?.id ?? null}
             onVisualizer={(id) => update({ visualizer: id })}
+            lyricVersions={lyricVersions}
+            onNextVersion={nextVersion}
           >
             {stage}
             {glow}
@@ -438,7 +452,7 @@ export default function App() {
               offset={offset}
               onOffset={setOffset}
               lyricVersions={lyricVersions}
-              onNextVersion={nextVersionId === null ? undefined : () => pickVersion(nextVersionId)}
+              onNextVersion={nextVersion}
               onBestVersion={() => pickVersion(null)}
               spotify={spotify}
               secondScreen={isSecondScreen}

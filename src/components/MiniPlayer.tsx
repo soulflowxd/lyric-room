@@ -1,7 +1,7 @@
 import * as Popover from '@radix-ui/react-popover'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { clsx } from 'clsx'
-import { Check, Maximize2, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
+import { Check, Maximize2, Pause, Play, RefreshCw, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect, useState, type PointerEvent, type ReactNode } from 'react'
 import type { Transport } from '../lib/control'
 import { desktop, miniShortcut } from '../lib/desktop'
@@ -150,6 +150,8 @@ export function MiniPlayer({
   onTheme,
   visualizerId,
   onVisualizer,
+  lyricVersions,
+  onNextVersion,
   children,
 }: {
   track: Track
@@ -161,6 +163,9 @@ export function MiniPlayer({
   onTheme: (id: string) => void
   visualizerId: string | null
   onVisualizer: (id: string | null) => void
+  /** Timed LRCLIB uploads of this song, when there's more than one, and which is shown. */
+  lyricVersions?: { index: number; count: number } | null
+  onNextVersion?: () => void
   /** The scene: style, visualizer and glow. */
   children: ReactNode
 }) {
@@ -259,6 +264,17 @@ export function MiniPlayer({
           <MiniButton label="Next" reason={t.canNext ? null : t.nextReason} onClick={t.next}>
             <SkipForward className="size-[1em]" fill="currentColor" aria-hidden />
           </MiniButton>
+          {lyricVersions && onNextVersion && (
+            <MiniButton
+              label={`Lyrics out of sync? Try another version (V) · ${
+                lyricVersions.index === 0 ? 'best match' : `${lyricVersions.index + 1} of ${lyricVersions.count}`
+              }`}
+              reason={null}
+              onClick={onNextVersion}
+            >
+              <RefreshCw className="size-[1em]" aria-hidden />
+            </MiniButton>
+          )}
           <div
             className="ml-2 h-1 flex-1 overflow-hidden rounded-sm bg-white/20"
             role="progressbar"

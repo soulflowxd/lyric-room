@@ -951,8 +951,8 @@ export function TopBar(p: Props) {
               <div className="mt-4 border-t border-white/10 pt-4">
                 <Label>Lyrics version</Label>
                 <p className="pb-4 text-xs text-white/60">
-                  Still off? This song has {p.lyricVersions.count} timed versions. Try another one. Your pick is
-                  saved for this song.
+                  Still off? This song has {p.lyricVersions.count} timed versions. Try another one (shortcut: V).
+                  Your pick is saved for this song.
                 </p>
                 <div className="flex items-center justify-between gap-2">
                   <button
